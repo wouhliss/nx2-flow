@@ -1062,25 +1062,56 @@ int nx2_nsp_named(const char *path) {
 // The NSPs and game card images of the folder a game's is in (the card's, a USB drive's or a PC's), the game's own among them: a
 // container may hold its update and add-on content too. Of a file in parts, only the first.
 static int list_folder(const char *dir, void (*each)(const char *name, int is_dir, void *ctx), void *ctx);
+// And those the menu says are this game's wherever they are ("Game/Update/x.nsp", say): /nx2-flow/<title id>/beside.txt, a path a
+// line, written as it starts the game. They come first, so that a folder of very many files doesn't leave them out.
 #define BESIDE_MAX 256
 static struct {
-    char dir[768], (*names)[256];
+    char dir[768], (*names)[768];  // (a name of that folder's, or a whole path)
     int n;
 } beside;
+static void beside_path(int k, char *out, size_t room) {
+    if (strchr(beside.names[k], '/')) snprintf(out, room, "%s", beside.names[k]);
+    else snprintf(out, room, "%s/%s", beside.dir, beside.names[k]);
+}
+#ifndef NX2_BESIDE_ROOT
+#define NX2_BESIDE_ROOT "sdmc:/nx2-flow"
+#endif
+static void beside_told(u64 title) {
+    char line[1024];
+    snprintf(line, sizeof line, NX2_BESIDE_ROOT "/%016llx/beside.txt", (unsigned long long)title);
+    FILE *f = fopen(line, "r");
+    if (!f) return;
+    while (beside.n < BESIDE_MAX && fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (strchr(line, '/') && strlen(line) < sizeof *beside.names) strcpy(beside.names[beside.n++], line);
+    }
+    fclose(f);
+}
 static void beside_one(const char *name, int dir, void *ctx) {
     (void)ctx;
-    if (dir || beside.n == BESIDE_MAX || strlen(name) >= sizeof *beside.names || !named_nsp(name)) return;
+    if (strlen(name) >= sizeof *beside.names || !named_nsp(name)) return;
     const char *dot = strrchr(name, '.');
-    if (dot && strcmp(dot, ".001") && dot[1] >= '0' && dot[1] <= '9') return;
+    // (in parts: the first alone, .001 or, counted from 0, .000 or .00. A folder: of nameless parts, "Game.nsp/00")
+    if (dot && dot[1] >= '0' && dot[1] <= '9' && (dir || strtoul(dot + 1, NULL, 10) > 1)) return;
+    for (int k = 0; k < beside.n; k++) {
+        char told[1024], here[1024];
+        beside_path(k, told, sizeof told), snprintf(here, sizeof here, "%s/%s", beside.dir, name);
+        if (!strcasecmp(told, here)) return;
+    }
+    if (beside.n == BESIDE_MAX) {
+        nx2_log("[nsp] more than %u files beside the game: %s isn't looked into\n", (u64)BESIDE_MAX, name);
+        return;
+    }
     snprintf(beside.names[beside.n++], sizeof *beside.names, "%s", name);
 }
-static void beside_listed(const char *game_path) {
+static void beside_listed(const char *game_path, u64 title) {
     beside.n = 0;
     snprintf(beside.dir, sizeof beside.dir, "%s", game_path);
     char *slash = strrchr(beside.dir, '/');
     if (!beside.names) beside.names = malloc(BESIDE_MAX * sizeof *beside.names);
     if (!slash || !beside.names) return;
     *slash = 0;
+    beside_told(title);
     list_folder(beside.dir, beside_one, NULL);
 }
 
@@ -1090,7 +1121,7 @@ static int find_update(u64 title, char *out, size_t room, Opened *upd) {
     const u64 want = (title & ~0xFFFull) | 0x800;
     for (int k = 0; k < beside.n; k++) {
         char path[1024];
-        snprintf(path, sizeof path, "%s/%s", beside.dir, beside.names[k]);
+        beside_path(k, path, sizeof path);
         NspFile f;
         memset(&f, 0, sizeof f);
         if (file_open(&f, path)) continue;
@@ -1120,9 +1151,9 @@ static u32 naocs;
 static void find_addons(u64 title) {
     const u64 base = (title & ~0xFFFull) + 0x1000;
     for (int at = 0; at < beside.n && naocs < AOC_MAX && nfiles_open < 2 + AOC_MAX; at++) {
-        const char *name = beside.names[at];
+        const char *name = base_name(beside.names[at]);
         char path[1024];
-        snprintf(path, sizeof path, "%s/%s", beside.dir, name);
+        beside_path(at, path, sizeof path);
         NspFile *f = &files[nfiles_open];
         memset(f, 0, sizeof *f);
         if (file_open(f, path)) continue;
@@ -1254,7 +1285,7 @@ int nx2_nsp_build(const char *named, const char *keys_path, u8 **toc_out, u64 *t
             (u64)game.program.key_index + 1, game.has_romfs && game.romfs.packed ? ", its files kept compressed" : "");
     char upath[1024];
     static Opened u;
-    beside_listed(path);
+    beside_listed(path, title);
     if (!find_update(title, upath, sizeof upath, &u)) {
         if (file_open(&files[1], upath) || nsp_open(&files[1], &update, (title & ~0xFFFull) | 0x800) || nsp_sections(&update) || !update.has_exefs || !update.has_romfs ||
             (update.romfs.patch && !game.has_romfs) || (!update.romfs.patch && !game.sparse_program)) {
@@ -1522,6 +1553,21 @@ static void found_main(const char *name, int dir, void *ctx) {
     if (!dir && !strcmp(name, "main")) *(int *)ctx = 1;
 }
 
+// a title id in a name, set apart from the rest of it: "Game [0100ABCD12345000]" (as the menu's IdInName finds it), or 0
+static u64 id_in_name(const char *s) {
+    while (*s) {
+        size_t n = 0, hex = 0;
+        while ((s[n] >= '0' && s[n] <= '9') || ((s[n] | 32) >= 'a' && (s[n] | 32) <= 'z')) hex += hexval(s[n]) >= 0, n++;
+        if (n == 16 && hex == 16 && s[0] == '0') {
+            char id[17];
+            memcpy(id, s, 16), id[16] = 0;
+            return strtoull(id, NULL, 16);
+        }
+        s += n ? n : 1;
+    }
+    return 0;
+}
+
 int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npackages, u64 *size_out) {
     char root[900], p[1024];
     if (card_path(root, sizeof root, path, NULL)) return -1;
@@ -1599,6 +1645,7 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
             while (q[name_len] && q[name_len] != '\n' && q[name_len] != '\r') name_len++;
         }
     }
+    if (!title && (title = id_in_name(base_name(root)))) from = "its folder's name";
     if (!title) {
         nx2_log("[folder] %s: no main.npdm in exefs/, no info.txt or direct.txt that says it: the game's title isn't known\n", root);
         return -1;
