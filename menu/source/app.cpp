@@ -965,8 +965,11 @@ static void NspFacts(std::vector<Game>& games) {
         }
         const std::string facts_at = std::string{kCache} + "/" + game.id + ".nspfacts";
         const std::string size = std::to_string(game.size);
+        const std::string icon_at = std::string{kCache} + "/" + game.id + ".jpg";
         Settings facts = ReadSettings(facts_at);
-        if ((Value(facts, "size") != size || (!Value(facts, "error").empty() && Value(facts, "keys") != stamp)) && keys) {
+        // (an icon file gone from the cache: read it from the game again, unless its control data has none)
+        const bool icon_missing = keys && !Exists(icon_at) && Value(facts, "icon") != "none" && Value(facts, "error").empty();
+        if (((Value(facts, "size") != size || (!Value(facts, "error").empty() && Value(facts, "keys") != stamp)) && keys) || icon_missing) {
             Extract::ContainerFacts read;
             std::string error;
             facts.clear();
@@ -978,7 +981,7 @@ static void NspFacts(std::vector<Game>& games) {
                 facts["publisher"] = read.publisher;
                 facts["version"] = read.version;
                 facts["title"] = read.title;
-                const std::string icon_at = std::string{kCache} + "/" + game.id + ".jpg";
+                facts["icon"] = read.icon.empty() ? "none" : "yes";
                 if (!read.icon.empty() && !Exists(icon_at)) {
                     MakeFolders(kCache);
                     if (std::FILE* out = std::fopen(OnCard(icon_at).c_str(), "wb")) {

@@ -111,6 +111,10 @@ jobs:
             - A LayeredFS game left in a title's place is put back even when its folder changed since; colliding files are kept as
               `.restored`.
             - The menu writes its startup to `/nx2-flow/menu-log.txt`, for a report when it doesn't open.
+            - A game folder without `info.txt` has its title, publisher, version and icon read from its own control data
+              (`control.nacp` and `icon_*.dat`), in the folder, `control/`, or the loose `romfs/control/`.
+            - A game with no cover shows its icon: one missing from the cache is read again from the game (NUP, NSP, XCI or game
+              folder).
 
             The fixes from the logs are not all tried on a console yet. If a game still ends at once, turn on **Detailed log**
             in its options (Troubleshooting), start it again and report its `crash.txt` and `/nx2-flow/menu-log.txt`.

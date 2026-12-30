@@ -88,8 +88,9 @@ A **prepared** game's folder has no `romfs.bin`. It has `romfs.map` (`rom32.map`
 is in the NUP, NSP or XCI file, and from a NUP also `romfs.extra`, with the files that had to be written again.
 
 `kind` in `info.txt` is 1 for a Switch game (run in the compatibility mode), 2 for a native Switch 2 game, 3 for a Switch 2
-Edition. Without `info.txt`, the title id is taken from `main.npdm`. Folders made by nx2-layered (`/nx2/<name>/`) are listed too
-and read where they are.
+Edition. Without `info.txt`, the title id is taken from `main.npdm`. Its title, publisher, version and icon are read from the
+game's control data (`control.nacp` and `icon_*.dat`) at the folder's top, in `control/`, or in loose `romfs/control/`, when
+they are there. Folders made by nx2-layered (`/nx2/<name>/`) are listed too and read where they are.
 
 A `romfs.bin` of 4 GB or more can't be one file on a **FAT32** card. There it is written as a folder of parts,
 `romfs.bin/00`, `romfs.bin/01`... (two digits from 00, each 4,294,901,760 bytes but the last, at most 64), which kaiHEN
