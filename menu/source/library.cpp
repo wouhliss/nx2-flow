@@ -542,6 +542,51 @@ std::string PlainName(std::string name) {
     return name.empty() ? whole.substr(0, whole.rfind('.')) : name; // (nothing but tags, "[0100...][v0].nsp": as it is)
 }
 
+/// Where a game folder keeps its control data and pictures: at its top, in control/, or in the loose romfs/ (as a dump
+/// of the game's files has it): in romfs/control/ there.
+const char* const kFolderDataDirs[] = {"", "/control", "/romfs", "/romfs/control"};
+
+/// The control data (control.nacp) of a game folder, whichever of those places it is in: its bytes, or empty.
+std::vector<unsigned char> FolderNacp(const std::string& card_path) {
+    for (const char* sub : kFolderDataDirs) {
+        const std::string dir = card_path + sub;
+        for (const char* name : {"/control.nacp", "/control/control.nacp"}) {
+            const std::vector<unsigned char> nacp = ReadSmall(OnCard(dir + name), 1 << 20);
+            if (!nacp.empty()) {
+                return nacp;
+            }
+        }
+    }
+    return {};
+}
+
+/// The icon picture of a game folder: icon.jpg, icon.png, or the control data's own (icon_<language>.dat, a JPEG),
+/// in the same places as the control data. A card path; empty when the folder has none.
+std::string FolderIconFile(const std::string& card_path) {
+    for (const char* sub : kFolderDataDirs) {
+        const std::string dir = card_path + sub;
+        for (const char* name : {"/icon.jpg", "/icon.jpeg", "/icon.png", "/icon.dat", "/icon_AmericanEnglish.dat", "/icon_BritishEnglish.dat"}) {
+            if (Exists(dir + name)) {
+                return dir + name;
+            }
+        }
+        std::vector<std::string> files;
+        ListFolders(dir, &files);
+        for (const std::string& f : files) {
+            const std::string low = Lower(f);
+            const std::size_t dot = low.rfind('.');
+            if (low.rfind("icon", 0) != 0 || dot == std::string::npos) {
+                continue;
+            }
+            const std::string ext = low.substr(dot);
+            if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".dat" || ext == ".gif") {
+                return dir + "/" + f;
+            }
+        }
+    }
+    return {};
+}
+
 /// A game folder, as the shelf shows it: info.txt (nx2-flow's), else direct.txt (nx2-layered's), else its program and name.
 Game ReadFolderGame(const std::string& card_path) {
     Game game;
@@ -619,42 +664,29 @@ Game ReadFolderGame(const std::string& card_path) {
         // folder made by hand would be wrong about: its info.txt is to say kind=3)
         game.kind = (game.title_id >> 56) == 0x04 ? 2 : 1;
     }
-    if (game.title.empty() || game.publisher.empty()) {
-        // (its control data, when the folder has it: control.nacp, at its top or in control/)
-        for (const char* nacp_at : {"/control.nacp", "/control/control.nacp"}) {
-            const std::vector<unsigned char> nacp = ReadSmall(OnCard(card_path + nacp_at), 1 << 20);
-            if (!nacp.empty()) {
-                std::string version = game.version;
-                Nup::FromNacp(nacp, game.title, game.publisher, version);
-                if (game.version.empty()) {
-                    game.version = version;
-                }
-                break;
+    if (game.title.empty() || game.publisher.empty() || game.version.empty()) {
+        // (its control data, when the folder has it: control.nacp, in any of the places a dump keeps it)
+        const std::vector<unsigned char> nacp = FolderNacp(card_path);
+        if (!nacp.empty()) {
+            std::string title, publisher, version;
+            Nup::FromNacp(nacp, title, publisher, version);
+            if (game.title.empty() && !title.empty()) {
+                game.title = title;
+            }
+            if (game.publisher.empty() && !publisher.empty()) {
+                game.publisher = publisher;
+            }
+            if (game.version.empty() && !version.empty()) {
+                game.version = version;
             }
         }
     }
     if (game.title.empty()) {
         game.title = PlainName(game.file + ".x");
     }
-    // its icon: icon.jpg (as unpacked here), icon.png, or the control data's own (icon_<language>.dat, a JPEG), at the folder's
-    // top or in control/: for the earlier console's games as for this one's
-    std::string icon_at;
-    for (const std::string& dir : {card_path, card_path + "/control"}) {
-        for (const char* name : {"/icon.jpg", "/icon.png", "/icon.dat", "/icon_AmericanEnglish.dat", "/icon_BritishEnglish.dat"}) {
-            if (icon_at.empty() && Exists(dir + name)) {
-                icon_at = dir + name;
-            }
-        }
-        if (icon_at.empty()) {
-            std::vector<std::string> files;
-            ListFolders(dir, &files);
-            for (const std::string& f : files) {
-                if (icon_at.empty() && f.rfind("icon_", 0) == 0 && f.size() > 4 && f.substr(f.size() - 4) == ".dat") {
-                    icon_at = dir + "/" + f;
-                }
-            }
-        }
-    }
+    // its icon: icon.jpg (as unpacked here), icon.png, or the control data's own (icon_<language>.dat, a JPEG), in any of
+    // the places a dump keeps it: the folder's top, control/, or the loose romfs/ (control/ in it)
+    const std::string icon_at = FolderIconFile(card_path);
     if (!game.id.empty() && !icon_at.empty() && !Exists(std::string{kCache} + "/" + game.id + ".jpg")) {
         const std::vector<unsigned char> icon = ReadSmall(OnCard(icon_at), 1 << 20);
         MakeFolders(kCache);
@@ -1439,8 +1471,10 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
         }
         const std::string size_text = std::to_string(game.size), time_text = std::to_string(game.mtime);
         const auto it = known.find(game.path);
+        // (an icon file gone from the cache: read the game again to keep it)
+        const bool icon_kept = it == known.end() || it->second[3].empty() || Exists(std::string{kCache} + "/" + it->second[3] + ".jpg");
         // (one that couldn't be read is read again: what was in the way may be gone, or it was this menu that couldn't)
-        if (it != known.end() && it->second[1] == size_text && it->second[2] == time_text && it->second[8].empty()) {
+        if (it != known.end() && it->second[1] == size_text && it->second[2] == time_text && it->second[8].empty() && icon_kept) {
             const std::vector<std::string>& k = it->second;
             game.id = k[3];
             game.title_id = std::strtoull(k[3].c_str(), nullptr, 16);
@@ -1686,7 +1720,8 @@ void SetDiscIconReader(DiscIconReader read) {
 
 void LoadIcon(Game& game, int& budget) {
     if (game.icon_tried || budget <= 0 ||
-        (game.id.empty() && game.form != Game::Form::Homebrew && game.form != Game::Form::Group && game.form != Game::Form::Plugin)) {
+        (game.id.empty() && game.form != Game::Form::Homebrew && game.form != Game::Form::Group && game.form != Game::Form::Plugin &&
+         game.form != Game::Form::Folder)) {
         return;
     }
     game.icon_tried = true;
@@ -1727,9 +1762,43 @@ void LoadIcon(Game& game, int& budget) {
         }
         return;
     }
-    if (Images::LoadFile(OnCard(std::string{kCache} + "/" + game.id + ".jpg"), image, 256) && image.w == image.h) {
+    const std::string cached = std::string{kCache} + "/" + game.id + ".jpg";
+    if (Images::LoadFile(OnCard(cached), image, 256) && image.w == image.h) {
         game.icon_size = image.w;
         game.icon = std::move(image.px);
+        return;
+    }
+    // (no picture kept yet: read the game's own — a folder's icon file, or a NUP's icon — and keep it for next time)
+    if (game.Remote()) {
+        return;
+    }
+    std::vector<std::uint8_t> raw;
+    if (game.form == Game::Form::Folder) {
+        const std::string at = FolderIconFile(game.path);
+        if (!at.empty()) {
+            raw = ReadSmall(OnCard(at), 1 << 20);
+        }
+    } else if (game.form == Game::Form::Nup) {
+        std::vector<Nup::Part> parts;
+        for (const Game::Part& part : game.parts) {
+            parts.push_back({OnCard(part.path), part.size});
+        }
+        Nup::Info info;
+        std::string error;
+        if (Nup::Read(parts, info, error)) {
+            raw = info.icon;
+        }
+    }
+    if (!raw.empty() && Images::LoadMemory(raw.data(), raw.size(), image, 256) && image.w == image.h) {
+        game.icon_size = image.w;
+        game.icon = std::move(image.px);
+        if (!game.id.empty()) {
+            MakeFolders(kCache);
+            if (std::FILE* out = std::fopen(OnCard(cached).c_str(), "wb")) {
+                std::fwrite(raw.data(), 1, raw.size(), out);
+                std::fclose(out);
+            }
+        }
     }
 }
 
