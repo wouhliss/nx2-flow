@@ -104,7 +104,8 @@ struct Game {
     std::vector<Content> contents;        // Nsp: what its file holds; empty when it couldn't be read (no keys): its name is gone by then.
     long long update_number{-1};  // Nsp: the version (its meta's number) of the update it has, in its file or in `update`; -1: not known.
     bool card_dump{};             // Nsp: a game card's dump (XCI), not an NSP.
-    bool loader_folder{};         // Folder: exefs/main and romfs.bin (one file or its parts): the game loader can run it too.
+    bool loader_folder{};         // Folder: exefs/main and romfs.bin (one file or its parts) or romfs/: the game loader can run it too.
+    std::string update_folder;    // Folder: its update's, unpacked beside it (exefs/, romfs.bin or romfs/): the game loader lays it over.
     // Folder: the same game's NUP, NSP or game card's dump, also on the card (listed with it, not by itself): to be deleted
     // when the user says so, or (a NUP) run by the game loader where LayeredFS can't be used.
     std::vector<Game> dups;
@@ -190,7 +191,7 @@ Game FolderGame(const std::string& card_path);
 /// that couldn't be read is tried again then, and one that could isn't read twice (kCache/contents.txt).
 using ContentReader = bool (*)(const std::string& path, std::vector<Content>& out, std::string& error);
 void SetContentReader(ContentReader read, std::string keys);
-/// The update and add-on content files that go with a game, for the game loader, which looks by itself only in the game's own folder:
+/// The update and add-on content files (or the unpacked update's folder) that go with a game, for the game loader, which looks by itself only in the game's own folder:
 /// written to <game folder>/beside.txt, a path a line; the file is deleted when there are none.
 bool WriteBeside(const Game& game);
 

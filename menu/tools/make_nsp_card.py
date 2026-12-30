@@ -17,6 +17,7 @@ HEADER_KEY = bytes(range(0x10, 0x30))
 KAEK = bytes(range(0x40, 0x50))
 AREA_KEY = bytes(range(0x60, 0x70))
 GAME, UPDATE, ADDON = 0x80, 0x81, 0x82
+NONE = 0xFFFFFFFF
 
 
 def pfs0(files):
@@ -166,6 +167,64 @@ def main():
     # 11: an unpacked game told by its folder's name alone
     put('Unpacked (01000000000B0000)/exefs/main', b'NSO0')
     put('Unpacked (01000000000B0000)/romfs.bin', b'\x50')
+
+    # 12 to 17: unpacked games with an unpacked update beside them. An update's main.npdm has the game's own id
+    def npdm(title_id):
+        b = bytearray(0x200)
+        b[0:4], b[0xC] = b'META', 1
+        struct.pack_into('<II', b, 0x70, 0x80, 0x40)
+        b[0x80:0x84] = b'ACI0'
+        struct.pack_into('<Q', b, 0x90, title_id)
+        return bytes(b)
+
+    def nacp(version):
+        b = bytearray(0x4000)
+        b[0:7] = b'Its own'
+        b[0x3060:0x3060 + len(version)] = version.encode()
+        return bytes(b)
+
+    def romfs(name, body):
+        """An image with one file at its top."""
+        dirs = struct.pack('<IIIIII', 0, NONE, NONE, 0, NONE, 0)
+        entry = struct.pack('<IIQQII', 0, NONE, 0, len(body), NONE, len(name)) + name.encode().ljust((len(name) + 3) & ~3, b'\0')
+        at = 0x200 + ((len(body) + 15) & ~15)
+        head = struct.pack('<10Q', 0x50, at, 4, at + 4, len(dirs), at + 4 + len(dirs), 4, at + 8 + len(dirs), len(entry), 0x200)
+        return head.ljust(0x200, b'\0') + body.ljust(at - 0x200, b'\0') + struct.pack('<I', 0) + dirs + struct.pack('<I', 0) + entry
+
+    def unpacked(at, title_id, main=b'NSO0', files=None, image=None, version=None):
+        if main:
+            put(f'{at}/exefs/main', main)
+        if title_id:
+            put(f'{at}/exefs/main.npdm', npdm(title_id))
+        for name, body in (files or {}).items():
+            put(f'{at}/romfs/{name}', body)
+        if image:
+            put(f'{at}/romfs.bin', romfs(*image))
+        if version:
+            put(f'{at}/control.nacp', nacp(version))
+
+    # (files loose, in romfs/, the update's folder named by its id)
+    g, u, a, b = ids(12)
+    unpacked('Loose Game/game', g, files={'a.txt': b'old', 'Code/b.txt': b'kept'})
+    unpacked(f'Loose Game/[{u:016X}]', g, b'NSO0 new', files={'a.txt': b'newer', 'c/d.txt': b'more'})
+    # (romfs.bin in both; two updates, the later one by its control data)
+    g, u, a, b = ids(13)
+    unpacked('Image Game/base', g, image=('a.txt', b'old'), version='1.0.0')
+    unpacked('Image Game/update 1', g, image=('a.txt', b'new'), version='1.10.0')
+    unpacked('Image Game/update 2', g, image=('a.txt', b'mid'), version='1.9.0')
+    # (an update of code alone, with no main.npdm; one with no game)
+    g, u, a, b = ids(14)
+    unpacked('Code Game/Game', g, files={'a.txt': b'old'})
+    unpacked('Code Game/Update', None, b'NSO0 new')
+    unpacked('No Game/Update', None, b'NSO0 new')
+    # (two games of one folder aren't each other's; an update whose game isn't unpacked stays a game)
+    unpacked('Two/One [01000000000F0000]', ids(15)[0], files={'a.txt': b'1'})
+    unpacked('Two/Two [0100000000100000]', ids(16)[0], files={'a.txt': b'2'})
+    unpacked('Whole Update', ids(17)[0], files={'a.txt': b'3'})
+    # 18: files packed with nsz (as their names say): told, and no game's update
+    g, u, a, b = ids(18)
+    put('Packed/Party.nsp', nsp(title(GAME, g)))
+    put('Packed/Party update.nsz', nsp(title(UPDATE, u, 65536), more=ticket(u)))
     print(f'NSP card made in {card}')
 
 

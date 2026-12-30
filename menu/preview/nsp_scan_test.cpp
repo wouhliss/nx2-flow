@@ -42,12 +42,13 @@ struct Want {
     std::size_t parts;
     bool starts;
     long long version; // (its update's)
+    const char* update_folder = "";
 };
 const Want kWanted[] = {
     {"Plain/one.nsp", "0100000000010000", "one", "Plain/a new.nsp", 2, 1, true, 131072},
-    {"Folders/Base/game.nsp", "0100000000020000", "game", "Folders/Update/x.nsp", 2, 1, true, 65536},
+    {"Folders/Base/game.nsp", "0100000000020000", "Folders", "Folders/Update/x.nsp", 2, 1, true, 65536},
     {"Whole/All.nsp", "0100000000030000", "All", "", 1, 1, true, 65536},
-    {"Named/Game [0100000000040000].nsp", "0100000000040000", "Game", "Named/Game update [0100000000040000].nsp", 0, 1, true, 65536},
+    {"Named/Game [0100000000040000].nsp", "0100000000040000", "Named", "Named/Game update [0100000000040000].nsp", 0, 1, true, 65536},
     {"Parts/G.nsp.001", "0100000000050000", "G", "Parts/U.nsp.00", 0, 2, true, 65536},
     {"Big 1.0 [0100000000060000].nsp", "0100000000060000", "Big 1.0", "", 0, 2, true, -1},
     {"Stray/S.nsp", "0100000000070000", "S", "", 0, 1, true, -1},
@@ -56,6 +57,15 @@ const Want kWanted[] = {
     {"Alone/u.nsp", "01000000000a0800", "u", "", 0, 1, false, -1},
     {"Alone/a.nsp", "01000000000a1001", "a", "", 0, 1, false, -1},
     {"Unpacked (01000000000B0000)", "01000000000b0000", "Unpacked", "", 0, 0, true, -1},
+    {"Loose Game/game", "01000000000c0000", "Loose Game", "", 0, 0, true, -1, "Loose Game/[01000000000C0800]"},
+    {"Image Game/base", "01000000000d0000", "Its own", "", 0, 0, true, -1, "Image Game/update 1"},
+    {"Code Game/Game", "01000000000e0000", "Code Game", "", 0, 0, true, -1, "Code Game/Update"},
+    {"No Game/Update", "", "Update", "", 0, 0, false, -1},
+    {"Two/One [01000000000F0000]", "01000000000f0000", "One", "", 0, 0, true, -1},
+    {"Two/Two [0100000000100000]", "0100000000100000", "Two", "", 0, 0, true, -1},
+    {"Packed/Party.nsp", "0100000000120000", "Party", "", 0, 1, true, -1},
+    {"Packed/Party update.nsz", "0100000000120800", "Party update", "", 0, 1, false, -1},
+    {"Whole Update", "0100000000110000", "Whole Update", "", 0, 0, true, -1},
 };
 
 void Compare(const std::vector<Flow::Game>& games, const char* when) {
@@ -74,6 +84,8 @@ void Compare(const std::vector<Flow::Game>& games, const char* when) {
         Check(it->id == w.id, at + " id " + it->id);
         Check(it->title == w.title, at + " title \"" + it->title + "\"");
         Check(it->update == (*w.update ? dir + w.update : std::string{}), at + " update " + it->update);
+        Check(it->update_folder == (*w.update_folder ? dir + w.update_folder : std::string{}), at + " update's folder " + it->update_folder);
+        Check(it->form != Flow::Game::Form::Folder || it->loader_folder == w.starts, at + " the game loader runs it");
         Check(it->addons == w.dlc, at + " DLC " + std::to_string(it->addons));
         Check(it->parts.size() == w.parts, at + " parts " + std::to_string(it->parts.size()));
         Check(it->error.empty() == w.starts, at + " error \"" + it->error + "\"");
@@ -104,7 +116,7 @@ int main(int argc, char** argv) {
     // What the game loader is told of (loader/tests/nsp_beside_test.c goes on from these files)
     for (const Flow::Game& g : games) {
         Check(Flow::WriteBeside(g), g.path + " told to the loader");
-        Check(Flow::Exists(g.Folder() + "/beside.txt") == (!g.update.empty() || !g.addon_files.empty()), g.path + " beside.txt");
+        Check(Flow::Exists(g.Folder() + "/beside.txt") == (!g.update.empty() || !g.addon_files.empty() || !g.update_folder.empty()), g.path + " beside.txt");
     }
     Check(Flow::NewerUpdate("/a/G v65536.nsp", "/a/G v131072.nsp") && !Flow::NewerUpdate("/a/G [v131072].nsp", "/a/G [v65536].nsp"),
           "versions in names are numbers");

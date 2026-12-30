@@ -34,8 +34,8 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
     exefs_patches/                   (also copied to sdmc:/kaihen/exefs_patches/nx2-flow/ while it runs through LayeredFS)
     cache/<index>/                   its "cache storage", what a game keeps that it can make again: one folder for each
                                      index (four hex digits), apart from the saved data and the same for every slot
-    beside.txt                       the files of its update and DLC, a path a line: written by the menu as it starts an NSP or an
-                                     XCI with the game loader, which looks by itself only in the game's own folder
+    beside.txt                       the files of its update and DLC, a path a line: written by the menu as it starts an NSP, an
+                                     XCI or an unpacked game (its unpacked update's folder) with the game loader, which looks by itself only in the game's own folder
     log.txt  log.prev.txt  crash.txt the loader's log of the last run, of the one before, and a run that ended badly
     mods/                            files laid over the game's own (the default set)
       exefs/                         (game loader) a mod's code modules, NSO files named as the game's (main, subsdk0..9,

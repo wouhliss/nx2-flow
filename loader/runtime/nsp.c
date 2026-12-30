@@ -1568,6 +1568,55 @@ static u64 id_in_name(const char *s) {
     return 0;
 }
 
+// An unpacked game's files may be loose, a romfs/ folder in place of romfs.bin: they aren't in the table made here, but laid over it
+// from the card as a mod's are (game.c, lay_card). Which folder, for a package (0 the game, 1 its unpacked update); NULL: none.
+static char loose_dirs[2][1024];
+const char *nx2_folder_loose(u32 package) { return package < 2 && loose_dirs[package][0] ? loose_dirs[package] : NULL; }
+
+// romfs.bin of an unpacked folder, whole or as the console joins its parts: 0 read, 1 there is none, -1 it isn't one
+static int romfs_bin(const char *root, Sec *romfs) {
+    char p[1024];
+    if (snprintf(p, sizeof p, "%s/romfs.bin", root) >= (int)sizeof p || nfiles_open >= (int)(sizeof files / sizeof *files)) return -1;
+    NspFile *f = &files[nfiles_open];
+    if (file_open(f, p) || !f->size) return 1;
+    u8 h[0x50];
+    if (file_read(f, 0, h, sizeof h) || ((u64 *)h)[0] != 0x50) {
+        nx2_log("[folder] %s isn't a RomFS\n", p);
+        file_close(f);
+        return -1;
+    }
+    memset(romfs, 0, sizeof *romfs);
+    romfs->plain = f, romfs->end = romfs->data_size = f->size;
+    nfiles_open++;
+    return 0;
+}
+static int loose_romfs(const char *root, u32 package) {
+    const int n = snprintf(loose_dirs[package], sizeof loose_dirs[package], "%s/romfs", root);
+    if (n < (int)sizeof loose_dirs[package] && is_dir(loose_dirs[package])) return 1;
+    loose_dirs[package][0] = 0;
+    return 0;
+}
+// the folder of the game's unpacked update, as the menu told it (beside.txt): 0 when there is one
+static int update_folder(u64 title, char *out, size_t room) {
+    beside.n = 0;
+    if (!beside.names) beside.names = malloc(BESIDE_MAX * sizeof *beside.names);
+    if (!beside.names) return -1;
+    beside_told(title);
+    for (int k = 0; k < beside.n; k++) {
+        char p[1040];
+        if (nx2_remote_named(beside.names[k]) || nx2_nsp_named(beside.names[k]) || !is_dir(beside.names[k])) continue;
+        snprintf(p, sizeof p, "%s/exefs", beside.names[k]);
+        int any = is_dir(p);
+        snprintf(p, sizeof p, "%s/romfs", beside.names[k]);
+        any = any || is_dir(p);
+        struct stat st;
+        snprintf(p, sizeof p, "%s/romfs.bin", beside.names[k]);
+        if (!any && stat(p, &st)) continue;
+        return snprintf(out, room, "%s", beside.names[k]) < (int)room ? 0 : -1;
+    }
+    return -1;
+}
+
 int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npackages, u64 *size_out) {
     char root[900], p[1024];
     if (card_path(root, sizeof root, path, NULL)) return -1;
@@ -1577,22 +1626,14 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
         nx2_log("[folder] %s: the %s can't be read (the lines above say why)\n", root, !strncmp(root, "usb:", 4) ? "USB drive" : "PC");
         return -1;
     }
-    // the files: romfs.bin
-    snprintf(p, sizeof p, "%s/romfs.bin", root);
-    if (file_open(&files[0], p) || !files[0].size) {
-        snprintf(p, sizeof p, "%s/romfs", root);
-        nx2_log(!remote && is_dir(p) ? "[folder] %s has its files loose, in romfs/: the game loader reads them only as one romfs.bin\n"
-                          : "[folder] %s has no romfs.bin\n",
-                root);
-        return -1;
-    }
-    nfiles_open = 1;
-    Sec romfs;
-    memset(&romfs, 0, sizeof romfs);
-    romfs.plain = &files[0], romfs.end = romfs.data_size = files[0].size;
-    u8 h[0x50];
-    if (file_read(&files[0], 0, h, sizeof h) || ((u64 *)h)[0] != 0x50) {
-        nx2_log("[folder] %s/romfs.bin isn't a RomFS\n", root);
+    // the files: romfs.bin, or loose in romfs/ (on the card only)
+    nfiles_open = 0;
+    loose_dirs[0][0] = loose_dirs[1][0] = 0;
+    Sec romfs, update_romfs;
+    const int whole = romfs_bin(root, &romfs);
+    if (whole < 0) return -1;
+    if (whole && (remote || !loose_romfs(root, 0))) {
+        nx2_log(remote ? "[folder] %s has no romfs.bin (files loose in romfs/ are read from the SD card only)\n" : "[folder] %s has no romfs.bin and no romfs/\n", root);
         return -1;
     }
     // the title: main.npdm's, else nx2-flow's info.txt's (title_id=), else nx2-layered's direct.txt's (its first word); the
@@ -1651,10 +1692,10 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
         return -1;
     }
     snprintf(p, sizeof p, "%s", exdir);
-    u32 roots[1 + AOC_MAX][3];
-    u64 meta_at[1 + AOC_MAX] = {0};
-    u32 meta_size[1 + AOC_MAX];
-    if (package_tree("base", NULL, p, &romfs, &roots[0][0], &roots[0][1], &roots[0][2])) {
+    u32 roots[2 + AOC_MAX][3];
+    u64 meta_at[2 + AOC_MAX] = {0};
+    u32 meta_size[2 + AOC_MAX];
+    if (package_tree("base", NULL, p, whole ? NULL : &romfs, &roots[0][0], &roots[0][1], &roots[0][2])) {
         nx2_log("[folder] %s: its files couldn't be listed\n", root);
         return -1;
     }
@@ -1665,29 +1706,60 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
         return -1;
     meta_size[0] = (u32)facts_len;
     free(npdm), free(direct), free(info), free(nacp);
+    // its update, unpacked in a folder of its own: its code in place of the game's, its files over the game's
+    u32 first_aoc = 1;
+    char up[900];
+    if (!remote && !update_folder(title, up, sizeof up) && strcmp(up, root)) {
+        const int up_whole = romfs_bin(up, &update_romfs);
+        const int up_loose = up_whole > 0 && loose_romfs(up, 1);
+        snprintf(p, sizeof p, "%s/exefs", up);
+        const int up_code = is_dir(p);
+        meta_at[1] = facts_len;
+        if (up_whole < 0 || package_tree("update", NULL, up_code ? p : NULL, up_whole ? NULL : &update_romfs, &roots[1][0], &roots[1][1], &roots[1][2])) {
+            nx2_log("[folder] the update %s: its files couldn't be listed\n", up);
+            return -1;
+        }
+        u32 up_npdm_size = 0, up_nacp_size = 0;
+        snprintf(npdm_path, sizeof npdm_path, "%s/exefs/main.npdm", up);
+        u8 *up_npdm = whole_file(npdm_path, 1u << 20, &up_npdm_size);
+        u8 *up_nacp = small_file(up, "control.nacp", 0x4000, &up_nacp_size);
+        if (!up_nacp) up_nacp = small_file(up, "control/control.nacp", 0x4000, &up_nacp_size);
+        if ((up_npdm && fact_put(1, up_npdm, up_npdm_size)) || (up_nacp_size == 0x4000 && fact_put(2, up_nacp, up_nacp_size)) ||
+            fact_put(8, base_name(up), (u32)strlen(base_name(up))))
+            return -1;
+        free(up_npdm), free(up_nacp);
+        meta_size[1] = (u32)(facts_len - meta_at[1]);
+        first_aoc = 2;
+        nx2_log("[folder] its update: %s (%s, %s)\n", up, up_code ? "its code" : "no code", !up_whole ? "romfs.bin" : up_loose ? "romfs/" : "no files");
+    }
     naocs = 0;
     folder_addons(root, title);
     for (u32 k = 0; k < naocs; k++) {
         char root_name[16];
         snprintf(root_name, sizeof root_name, "aoc%u", (unsigned)k);
-        meta_at[1 + k] = facts_len;
-        if (package_tree(root_name, NULL, NULL, &aocs[k].romfs, &roots[1 + k][0], &roots[1 + k][1], &roots[1 + k][2]) ||
+        meta_at[first_aoc + k] = facts_len;
+        if (package_tree(root_name, NULL, NULL, &aocs[k].romfs, &roots[first_aoc + k][0], &roots[first_aoc + k][1], &roots[first_aoc + k][2]) ||
             fact_put(8, aocs[k].name, (u32)strlen(aocs[k].name))) {
             nx2_log("[folder] add-on %x: its files couldn't be listed\n", aocs[k].title);
             return -1;
         }
-        meta_size[1 + k] = (u32)(facts_len - meta_at[1 + k]);
+        meta_size[first_aoc + k] = (u32)(facts_len - meta_at[first_aoc + k]);
         nx2_log("[folder] add-on content %u (%x): aoc/%s, romfs.bin of %u MB\n", (u64)(aocs[k].title & 0xFFF), aocs[k].title, aocs[k].name,
                 aocs[k].romfs.data_size >> 20);
     }
-    const u32 np = 1 + naocs;
-    u64 titles[1 + AOC_MAX];
-    u32 versions[1 + AOC_MAX];
-    u8 kinds[1 + AOC_MAX];
-    for (u32 k = 0; k < np; k++) titles[k] = k ? aocs[k - 1].title : title, versions[k] = k ? aocs[k - 1].version : 0, kinds[k] = (u8)(k ? 2 : 0);
+    const u32 np = first_aoc + naocs;
+    u64 titles[2 + AOC_MAX];
+    u32 versions[2 + AOC_MAX];
+    u8 kinds[2 + AOC_MAX];
+    for (u32 k = 0; k < np; k++) {
+        const int addon = k >= first_aoc;
+        titles[k] = addon ? aocs[k - first_aoc].title : k ? (title & ~0xFFFull) | 0x800 : title;
+        versions[k] = addon ? aocs[k - first_aoc].version : 0, kinds[k] = (u8)(addon ? 2 : k);
+    }
     if (toc_write(np, titles, versions, kinds, roots, meta_at, meta_size, toc_out, toc_size_out, npackages, size_out)) return -1;
-    nx2_log("[folder] %s read in place: the game %x (from %s)%s, romfs.bin of %u MB, %u add-on(s); %u folders, %u files\n", root, title, from,
-            npdm_size ? "" : ", no main.npdm (LayeredFS's folder: the loader's own defaults)", files[0].size >> 20, (u64)naocs, (u64)told_dirs,
+    nx2_log("[folder] %s read in place: the game %x (from %s)%s, %s of %u MB, %u add-on(s); %u folders, %u files\n", root, title, from,
+            npdm_size ? "" : ", no main.npdm (LayeredFS's folder: the loader's own defaults)", whole ? "romfs/ (loose, listed next)" : "romfs.bin",
+            whole ? 0 : romfs.data_size >> 20, (u64)naocs, (u64)told_dirs,
             (u64)told_files);
     return 0;
 }

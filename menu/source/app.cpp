@@ -2746,7 +2746,7 @@ Request App::BuildLaunchRequest(const Game& game) const {
             room = std::to_string(mb);
         }
     }
-    if (game.form == Game::Form::Nsp) {
+    if (game.form == Game::Form::Nsp || game.form == Game::Form::Folder) {
         WriteBeside(game); // (where its update and add-on content are: the loader looks by itself only in the game's own folder)
     }
     Request request{Request::Kind::Launch, game.path, room, {}};
@@ -5482,9 +5482,10 @@ std::vector<App::Row> App::SheetRows() {
                                        "modules in /nx2-flow/compat/. LayeredFS: in place of an installed title (unpacks once), for a game that fails "
                                        "with the game loader."
                                  : game->form == Game::Form::Folder && !LoaderDup(*game)
-                                     ? "Game loader: reads exefs/ and romfs.bin where they are (a Switch game's through the Switch 2's compatibility "
-                                       "modules in /nx2-flow/compat/). LayeredFS: in place of an installed title, for a game that fails with the "
-                                       "game loader."
+                                     ? std::string{"Game loader: reads exefs/ and romfs.bin (or romfs/) where they are (a Switch game's through the Switch "
+                                                   "2's compatibility modules in /nx2-flow/compat/). LayeredFS: in place of an installed title, for a "
+                                                   "game that fails with the game loader."} +
+                                           (game->update_folder.empty() ? "" : " THROUGH LAYEREDFS ITS UPDATE'S FOLDER ISN'T USED.")
                                  : game->form == Game::Form::Folder && LoaderDup(*game)->form == Game::Form::Nsp
                                      ? "Game loader: from the game's own file beside this folder. LayeredFS: in place of an installed title, for a game "
                                        "that fails with the game loader."
