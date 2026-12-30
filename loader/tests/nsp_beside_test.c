@@ -44,6 +44,9 @@ static void folder_is(const char *card, const char *name, u32 packages, int code
         check((romfs == NONE) == (k ? loose1 != 0 : loose0 != 0), "its romfs.bin, or none", name);
         check((nx2_folder_loose(k) != NULL) == ((k ? loose1 : loose0) == 1), "its romfs/, or none", name);
     }
+    // (the loader keeps a game's table for as long as it runs, one game a run: here there is another after it)
+    for (u32 k = 1; k < nstreams; k++) free((void *)streams[k]);
+    free(toc), nstreams = 1;
 }
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
