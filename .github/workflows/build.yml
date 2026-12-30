@@ -5,8 +5,15 @@ name: Build
 
 on:
   push:
+    branches: [ main ]
   pull_request:
   workflow_dispatch:
+  # release.yml builds a tag with this same job.
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -39,6 +46,9 @@ jobs:
       PYTHON: python3
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
 
       # ounce-devkit (github.com/ouncebrew): the packages of its releases, each held to its SHA-256. To take a newer one, change
       # its version and its sum (the release's .sha256 file).
@@ -68,10 +78,16 @@ jobs:
           for f in menu/${{ matrix.menu }} loader/${{ matrix.loader }}; do
             [ "$(head -c 20 "$f" | tail -c 4)" = NRO0 ] || { echo "::error::$f isn't a homebrew program"; exit 1; }
           done
-          mkdir -p card/switch/${{ matrix.folder }}
+          mkdir -p card/switch/${{ matrix.folder }} card/nx2-flow/plugins
           cp menu/${{ matrix.menu }} loader/${{ matrix.loader }} card/switch/${{ matrix.folder }}/
+          cp docs/plugins/*.ini card/nx2-flow/plugins/
+          {
+            echo "nx2-flow $(sed -n 's/^VERSION *:= *//p' menu/Makefile): https://github.com/$GITHUB_REPOSITORY (the source of both programs),"
+            echo "a fork of https://github.com/Olmectron/nx2-flow"
+            cat menu/licenses/${{ matrix.console }}.txt
+          } > card/switch/${{ matrix.folder }}/licenses.txt
           # (the Switch 2's alone: a Switch 1's release has none)
-          if [ ${{ matrix.console }} = switch2 ]; then mkdir card/nx2-flow && cp menu/standin.nso card/nx2-flow/; fi
+          if [ ${{ matrix.console }} = switch2 ]; then cp menu/standin.nso card/nx2-flow/; fi
           (cd card && find . -type f -exec sha256sum {} +)
 
       - uses: actions/upload-artifact@v7
