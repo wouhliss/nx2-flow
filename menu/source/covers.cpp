@@ -231,7 +231,7 @@ struct Request {
     bool force{};
     bool looked_up{};               // (its code was found by its name: kept in ids.txt once its cover is found)
     bool cover{true};               // (false: it has its cover; only its background is wanted)
-    std::string icon;               // (the title id its icon is asked for by, for a game whose files have none; empty: none wanted)
+    std::vector<std::string> icon;  // (where its icon may be, for a game whose files have none; empty: none wanted)
     std::string background;         // (the name of its background in the styles' folders; empty: none wanted)
 };
 
@@ -463,18 +463,19 @@ std::string Unzip(const std::vector<unsigned char>& zip) {
 }
 
 /// GameTDB's list read again from the site, into the names file. False, with `error`, when it couldn't be.
-/// The icon of a game whose files have none, from nlib's titles (github.com/ghost-land/nlib-api), kept where every game's is.
+/// The icon of a game whose files have none, kept where every game's is.
 bool FetchIcon(const Request& r, std::string& error) {
     const std::string at = std::string{Flow::kCache} + "/" + r.id + ".jpg", part = at + ".new";
     Flow::MakeFolders(Flow::kCache);
-    SwitchFrontend::Ui::Image image;
-    const bool got = Platform::Download("https://api.nlib.cc/nx/" + r.icon + "/icon/512/512", Flow::OnCard(part), error) &&
-                     Images::LoadFile(Flow::OnCard(part), image, 256) && image.w == image.h && image.w > 0 &&
-                     std::rename(Flow::OnCard(part).c_str(), Flow::OnCard(at).c_str()) == 0;
-    if (!got) {
+    for (const std::string& url : r.icon) {
+        SwitchFrontend::Ui::Image image;
+        if (!g_cancel && Platform::Download(url, Flow::OnCard(part), error) && Images::LoadFile(Flow::OnCard(part), image, 256) &&
+            image.w == image.h && image.w > 0 && std::rename(Flow::OnCard(part).c_str(), Flow::OnCard(at).c_str()) == 0) {
+            return true;
+        }
         std::remove(Flow::OnCard(part).c_str());
     }
-    return got;
+    return false;
 }
 
 bool FetchNames(const std::string& site, std::string& error) {
@@ -903,7 +904,8 @@ void EnsureFolders() {
                    "(kept here as gametdb-names.txt; a plugin's games in their site's, gametdb-names-3ds.txt,\n"
                    "gametdb-names-wii.txt...), and the code found is written in ids.txt. A game's\n"
                    "own settings (Covers) can give its code by hand. A game with no cover shows its icon;\n"
-                   "one whose files have no icon has it downloaded with the covers, from api.nlib.cc.\n",
+                   "one whose files have no icon has it downloaded with the covers, from api.nlib.cc or,\n"
+                   "a Switch 2 game's, from Nintendo's picture server (img-eshop.cdn.nintendo.net).\n",
                    f);
         std::fclose(f);
     }
@@ -978,8 +980,17 @@ bool StartDownload(const std::vector<Flow::Game>& games, bool force) {
             Request r;
             r.id = game.id;
             r.name = game.title;
-            r.icon = id;
-            requests.push_back(std::move(r));
+            // (nlib, github.com/ghost-land/nlib-api, has the Switch's games and none of the Switch 2's (2026-12-31): theirs are where
+            // the shop has them)
+            if (id[1] != '4') {
+                r.icon.push_back(std::string{"https://api.nlib.cc/nx/"} + id + "/icon/512/512");
+            }
+            if (std::string shop = Nup::KnownIcon(game.title_id); !shop.empty()) {
+                r.icon.push_back(std::move(shop));
+            }
+            if (!r.icon.empty()) {
+                requests.push_back(std::move(r));
+            }
         }
         if (!force && HasFile(game)) {
             background_only(game);

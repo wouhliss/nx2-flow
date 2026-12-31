@@ -234,11 +234,21 @@ u64 ListedId(u64 title_id) {
     return (title_id >> 56) == 0x04 && (title_id & 0xFFF) == 1 ? (title_id & 0x00FFFFFFFFFFF000ull) | 0x01ull << 56 : title_id;
 }
 
-bool KnownTitle(u64 title_id, std::string& title, std::string& publisher) {
+static const KnownTitleRow* Known(u64 title_id) {
     const u64 id = ListedId(title_id);
     const auto* it = std::lower_bound(std::begin(kKnownTitles), std::end(kKnownTitles), id,
                                       [](const KnownTitleRow& row, u64 wanted) { return row.id < wanted; });
-    if (it == std::end(kKnownTitles) || it->id != id) {
+    return it == std::end(kKnownTitles) || it->id != id ? nullptr : it;
+}
+
+std::string KnownIcon(u64 title_id) {
+    const KnownTitleRow* it = Known(title_id);
+    return it && *it->icon ? std::string{"https://img-eshop.cdn.nintendo.net/i/"} + it->icon + ".jpg" : std::string{};
+}
+
+bool KnownTitle(u64 title_id, std::string& title, std::string& publisher) {
+    const KnownTitleRow* it = Known(title_id);
+    if (!it) {
         return false;
     }
     title = it->title;

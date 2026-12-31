@@ -119,7 +119,8 @@ A cover is a picture named by the game's title id (16 hex digits):
 - The title id is the name of the game's folder in `/nx2-flow/`. A game's options show it on the **Folder** line, and the
   back of its case (Flip) shows it too.
 - A game with no cover shows a case made of its icon and its name. An unpacked game (`exefs/` and `romfs/` alone) and an older NUP file have
-  no icon in them: **Settings > Download missing covers** gets it too, from api.nlib.cc by the game's title id. Their names come from a list in the menu.
+  no icon in them: **Settings > Download missing covers** gets it too, by the game's title id: from api.nlib.cc, or for a Switch 2 game from Nintendo's
+  picture server, `img-eshop.cdn.nintendo.net` (a console that blocks Nintendo's servers doesn't get those). Their names come from a list in the menu.
 - **Settings > Covers > Download missing covers** fetches them from GameTDB, by the game's name. The console needs internet access. See
   [Download covers](Settings.md#download-covers).
 

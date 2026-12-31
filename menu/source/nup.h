@@ -115,6 +115,8 @@ private:
 /// file of the older kind, with no control data (known_titles.h). A Switch 2 Edition's own id (04..001) finds its game's.
 /// False, and nothing changed, when it isn't in the list.
 bool KnownTitle(std::uint64_t title_id, std::string& title, std::string& publisher);
+/// Where the icon of a game of that list is on the web; empty when it isn't in the list, or has none there.
+std::string KnownIcon(std::uint64_t title_id);
 /// That list's size: a word for what was read with it, read again when a later menu's list is longer.
 std::size_t KnownTitles();
 /// The title id a game's shop entry goes by: its own, or for a Switch 2 Edition's (04..001) its Switch game's (01..000).

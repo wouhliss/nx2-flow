@@ -41,11 +41,13 @@ static void Put(const fs::path& path, const Bytes& bytes) {
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 }
 
+static bool Icon(const std::string& url) { return url.find("api.nlib.cc") != std::string::npos || url.find("img-eshop") != std::string::npos; }
+
 namespace Platform {
 bool HasNetwork() { return true; }
 bool Download(const std::string& url, const std::string& to, std::string&) {
     g_asked.push_back(url);
-    if (url.find("api.nlib.cc") == std::string::npos || g_answer.empty()) {
+    if (!Icon(url) || g_answer.empty()) {
         return false;
     }
     Put(to, g_answer);
@@ -175,19 +177,21 @@ int main(int argc, char** argv) {
     g_answer = square;
     Fetch(games);
     int asked = 0;
-    bool kirby = false;
+    bool kirby = false, dk = false;
     for (const std::string& url : g_asked) {
-        asked += url.find("api.nlib.cc") != std::string::npos;
+        asked += Icon(url);
+        dk = dk || url == "https://img-eshop.cdn.nintendo.net/i/4e338d7047c3cbdac2d8c8d2c20e7b89eec166be24530b65879287d2f84d547f.jpg";
         kirby = kirby || url == "https://api.nlib.cc/nx/01004D300C5AE000/icon/512/512";
     }
-    Check(asked == 7, "asked only for the 7 that have none: " + std::to_string(asked));
+    Check(asked == 6, "asked only for the 6 listed ones that have none: " + std::to_string(asked));
+    Check(dk, "a Switch 2 game's is asked for where the shop has it");
     Check(kirby, "an edition's is asked for by its game's id");
     Check(shown("040074a01bf12000") && shown("0400a3a01ee4c000"), "shown once downloaded: " + Covers::Status());
     Check(Covers::TakeChanged(), "the shelf is told to look again");
     Fetch(games);
     asked = 0;
     for (const std::string& url : g_asked) {
-        asked += url.find("api.nlib.cc") != std::string::npos;
+        asked += Icon(url);
     }
     Check(asked == 0, "not asked for twice");
     Covers::Stop();
