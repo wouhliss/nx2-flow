@@ -430,7 +430,8 @@ static int mods_in(const char *home, const char *at, int by_path) {
 // kaiHEN 20261201 serves a main.npdm put in the game's exefs/ in place of the title's when its ACID and ACI0 (the signed part,
 // and the permissions) are the title's own: only the header before them changes. So the title's own (its copy,
 // sdmc:/nx2/.npdm/<title>.npdm, kept when the title was looked at) is put there with the game's system resource size (the memory
-// the kernel keeps for the process's objects) and its main thread's stack, where they are larger. Earlier kaiHEN without that
+// the kernel keeps for the process's objects) and its main thread's stack, where they are larger (a 64-bit title made 32-bit: the
+// game's own size, as it is). Earlier kaiHEN without that
 // check serves it too (it is the title's, signed as it is); with a check that refuses it, the title's own is used. Its mark,
 // main.npdm.nx2, tells Put back that it is the launcher's (stand_in_out, lfs_core.h).
 // (game_flags: a 32-bit game's flags byte, 0x0C (bit 0 clear: 32-bit; bits 1-3 its address space), put in when the title is
@@ -465,8 +466,11 @@ static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_
     memcpy(&srs, d + 0x14, 4), memcpy(&stack, d + 0x1C, 4), memcpy(&gpu, d + 0x10, 4);
     // (the game's options may force it: lfs_gpu_forced, any number, smaller than the title's too)
     const u32 want_gpu = lfs_gpu_forced ? lfs_gpu_forced : gpu && game_gpu > gpu ? game_gpu : gpu;
-    const u32 want_srs = game_srs > srs ? game_srs : srs, want_stack = game_stack > stack ? game_stack : stack;
     const int bits = game_flags >= 0 && !(game_flags & 1) && (d[0x0C] & 1);
+    // (a 64-bit title made 32-bit is given the game's own system resource size, none as a rule. Super
+    // Mario 3D All-Stars, in place of a 64-bit title, was given that title's 8 MB and closed before its first module ran,
+    // 2026-12-31; whether that is why isn't known)
+    const u32 want_srs = bits ? game_srs : game_srs > srs ? game_srs : srs, want_stack = game_stack > stack ? game_stack : stack;
     if (bits) {
         say("main.npdm: the title is 64-bit and the game 32-bit: its flags byte made the game's (%02x, was %02x)\n",
             (unsigned)game_flags & 0xFF, (unsigned)d[0x0C]);

@@ -11,7 +11,7 @@
 // names are of these are written, and of the others not even the names.
 static int erpt_wanted(const char *name, unsigned len) {
     static const char *const parts[] = {"Register", "Backtrace", "MappedAddr", "FaultAddr", "ProcessorState", "ProgramCounter", "LinkRegister",
-                                        "StackPointer", "ExceptionType", "AbortType", "AbortFlag", "ProgramId", "Aarch64", "Aarch32"};
+                                        "StackPointer", "Exception", "AbortType", "AbortFlag", "ProgramId", "Aarch64", "Aarch32"};
     for (unsigned k = 0; k < sizeof parts / sizeof *parts; k++) {
         const unsigned n = (unsigned)strlen(parts[k]);
         for (unsigned at = 0; at + n <= len; at++)
@@ -87,28 +87,34 @@ static void erpt_value(ErptRead *r, int say, int depth, char *to, size_t size, s
 // the wanted fields of a report, a line each ("  name: numbers in hex"), into `to`
 static void erpt_fields(const unsigned char *b, unsigned size, char *to, size_t room) {
     ErptRead r = {b, 0, size, 0};
-    unsigned long long count, len;
+    unsigned long long count, len, read = 0;
     size_t n = 0;
     if (room) to[0] = 0;
     if (erpt_next(&r, &count) != 'm') return;
     for (unsigned long long k = 0; k < count && !r.bad; k++) {
-        if (erpt_next(&r, &len) != 's' || r.bad || len > r.size - r.at) return;
+        if (erpt_next(&r, &len) != 's' || r.bad || len > r.size - r.at) break;
         const char *name = (const char *)b + r.at;
         const int say = erpt_wanted(name, (unsigned)len);
         r.at += (unsigned)len;
         if (say) erpt_put(to, room, &n, "  ", 2), erpt_put(to, room, &n, name, (unsigned)len), erpt_put(to, room, &n, ":", 1);
         erpt_value(&r, say, 0, to, room, &n);
         if (say && n + 1 < room) to[n++] = '\n', to[n] = 0;
+        read += !r.bad;
     }
+    // (whether that was all of it: a report with no registers in it, or one this couldn't read to its end)
+    char t[96];
+    const int said = snprintf(t, sizeof t, "  (%llu of the report's %llu fields read, %u of %u bytes)\n", read, count, r.at, size);
+    erpt_put(to, room, &n, t, (unsigned)said - 1);
+    if (n + 1 < room) to[n++] = '\n', to[n] = 0;
 }
 
 // ---------------------------------------------------------------- the newest report of a program's fault
 // Of the newest reports, the newest one of a program's fault (their codes begin 2168-) written from `from` to `to_time` (the
-// console's clock, seconds; 0: no bound). `to` says which error, `more` where the program was (erpt_fields).
+// console's clock, seconds; 0: no bound); any: the newest of any error, not of a fault only. `to` says which error, `more` where the program was (erpt_fields).
 // 1: there is one; 0: none; -1: the reports can't be asked.
 #ifdef __SWITCH2__
 #include <switch.h>
-static int erpt_last(char *to, size_t size, char *more, size_t more_size, s64 from, s64 to_time) {
+static int erpt_last(char *to, size_t size, char *more, size_t more_size, s64 from, s64 to_time, int any) {
     Service r, mgr;
     int found = -1;
     if (size) to[0] = 0;
@@ -150,11 +156,11 @@ static int erpt_last(char *to, size_t size, char *more, size_t more_size, s64 fr
                     const u32 len = report[at + 9] & 31;
                     char code[32] = {0};
                     memcpy(code, report + at + 10, len < head - at - 10 ? len : head - at - 10);
-                    if (strncmp(code, "2168-", 5)) break;
+                    if (!any && strncmp(code, "2168-", 5)) break;
                     const char *what = !strcmp(code, "2168-0000") ? "an instruction the processor doesn't know" : !strcmp(code, "2168-0001") ? "a jump to a place with no code (instruction abort)"
                                      : !strcmp(code, "2168-0002") ? "memory read or written where there is none (data abort)" : !strcmp(code, "2168-0003") ? "a misaligned access"
                                      : !strcmp(code, "2168-0006") ? "the program ended itself (a break)" : !strcmp(code, "2168-0008") ? "a system call the kernel didn't allow"
-                                     : "a fault";
+                                     : !strncmp(code, "2168-", 5) ? "a fault" : "an error of the system's or of a program's (not a fault)";
                     snprintf(to, size, "error %s: %s", code, what);
                     if (more_size) erpt_fields(report, have, more, more_size);
                     found = 1;

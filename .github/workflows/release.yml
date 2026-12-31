@@ -127,6 +127,14 @@ jobs:
             - `crash.txt` says where the program was when the console closed it, from the console's own record; for a game started
               through LayeredFS, `/nx2-flow/layered-restore.txt` does.
 
+            - Files that a computer or a copying program leaves in an unpacked game's folders (`.listing`, `.DS_Store`...) are no
+              longer given to the game as its own. Nintendo Switch Sports Resort took one for an item with no name.
+            - An unpacked game with loose files starts faster from its second start: what it opens as it starts is copied to
+              `boot-cache.bin` in its folder (256 MB at most) once it has run for a while, and its folders are listed faster.
+            - A 32-bit game in place of a 64-bit title is no longer given that title's system resource size (Super Mario 3D
+              All-Stars; not known yet to be enough).
+            - The game's log says how long the start took, up to the first picture.
+
             The fixes from the logs are not all tried on a console yet. If a game still ends at once, turn on **Detailed log**
             in its options (Troubleshooting), start it again and report its `crash.txt` and `/nx2-flow/menu-log.txt`.
 

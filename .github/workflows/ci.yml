@@ -59,6 +59,11 @@ jobs:
           gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/erpt_test loader/tests/erpt_test.c
           /tmp/erpt_test
 
+      - name: Test what keeps the files a game opens as it starts
+        run: |
+          gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/bootcache_test loader/tests/bootcache_test.c
+          /tmp/bootcache_test
+
   host-tests-sanitized:
     name: Host tests (address + undefined sanitizers)
     runs-on: ubuntu-latest
