@@ -115,6 +115,11 @@ jobs:
               (`control.nacp` and `icon_*.dat`), in the folder, `control/`, or the loose `romfs/control/`.
             - A game with no cover shows its icon: one missing from the cache is read again from the game (NUP, NSP, XCI or game
               folder).
+            - Games whose files give no name are named by their title id (Switch 2 games, and Switch games with a Switch 2 Edition).
+            - An unpacked game's control data and icon are also looked for in the folders beside `base/` and `updates/`.
+            - **Download missing covers** also gets the icon of a game that has none: from api.nlib.cc, or for a Switch 2 game from
+              Nintendo's picture server.
+            - A collection's program (Super Mario 3D All-Stars) finds the cover filed under the game's own title id.
             - The **Detailed log** holds a loading game up far less: a game that opens its files thousands of times waited for the
               card at each one.
             - An unpacked game with loose files in `romfs/` keeps more of them open as it loads, and folders that couldn't be

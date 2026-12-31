@@ -90,6 +90,23 @@ void ReadCodes() {
     }
 }
 
+/// The title ids a game's cover may be filed under, its own first. A collection's programs have ids of their own (Super Mario 3D
+/// All-Stars unpacked is 010049900f546003), and a Switch 2 Edition may (04..001): the cover is the game's, 010049900f546000.
+std::vector<std::string> IdsFor(const std::string& id) {
+    std::vector<std::string> ids{id};
+    if (id.size() == 16 && id.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+        const unsigned long long number = std::strtoull(id.c_str(), nullptr, 16);
+        for (const unsigned long long other : {number & ~0xFFFull, static_cast<unsigned long long>(Nup::ListedId(number))}) {
+            char text[24];
+            std::snprintf(text, sizeof text, "%016llx", other);
+            if (other != number && std::find(ids.begin(), ids.end(), text) == ids.end()) {
+                ids.push_back(text);
+            }
+        }
+    }
+    return ids;
+}
+
 /// The names a game's cover may have, the likeliest first.
 std::vector<std::string> NamesFor(const Flow::Game& game) {
     std::vector<std::string> names;
@@ -97,8 +114,10 @@ std::vector<std::string> NamesFor(const Flow::Game& game) {
         names.push_back(code);
     }
     if (!game.id.empty()) {
-        names.push_back(game.id);
-        names.push_back(Upper(game.id));
+        for (const std::string& id : IdsFor(game.id)) {
+            names.push_back(id);
+            names.push_back(Upper(id));
+        }
     }
     if (!game.cover_code.empty() && std::find(names.begin(), names.end(), game.cover_code) == names.end()) {
         names.push_back(game.cover_code); // (a plugin's game's own code, when one was typed over it)
@@ -231,6 +250,7 @@ struct Request {
     bool force{};
     bool looked_up{};               // (its code was found by its name: kept in ids.txt once its cover is found)
     bool cover{true};               // (false: it has its cover; only its background is wanted)
+    std::vector<std::string> icon;  // (where its icon may be, for a game whose files have none; empty: none wanted)
     std::string background;         // (the name of its background in the styles' folders; empty: none wanted)
 };
 
@@ -462,6 +482,21 @@ std::string Unzip(const std::vector<unsigned char>& zip) {
 }
 
 /// GameTDB's list read again from the site, into the names file. False, with `error`, when it couldn't be.
+/// The icon of a game whose files have none, kept where every game's is.
+bool FetchIcon(const Request& r, std::string& error) {
+    const std::string at = std::string{Flow::kCache} + "/" + r.id + ".jpg", part = at + ".new";
+    Flow::MakeFolders(Flow::kCache);
+    for (const std::string& url : r.icon) {
+        SwitchFrontend::Ui::Image image;
+        if (!g_cancel && Platform::Download(url, Flow::OnCard(part), error) && Images::LoadFile(Flow::OnCard(part), image, 256) &&
+            image.w == image.h && image.w > 0 && std::rename(Flow::OnCard(part).c_str(), Flow::OnCard(at).c_str()) == 0) {
+            return true;
+        }
+        std::remove(Flow::OnCard(part).c_str());
+    }
+    return false;
+}
+
 bool FetchNames(const std::string& site, std::string& error) {
     const std::string zip_at = std::string{Flow::kCovers} + "/" + site + "tdb.zip";
     SetStatus("Downloading GameTDB's list of games (" + site + ")...");
@@ -506,7 +541,7 @@ void DownloadThread(std::vector<Request> requests) {
     for (int q = quality; q >= 0; --q) {
         kinds.push_back({kFront[q], false});
     }
-    int fetched = 0, missing = 0, named = 0, unknown = 0, backgrounds = 0, covers_asked = 0;
+    int fetched = 0, missing = 0, named = 0, icons = 0, no_icon = 0, unknown = 0, backgrounds = 0, covers_asked = 0;
     const bool want_backgrounds = g_job.backgrounds && !g_job.sgdb_key.empty();
     std::string last_error;
     // (the names looked up: each site's GameTDB list fetched once, when one is needed and it isn't on the card, or it is forced)
@@ -514,6 +549,15 @@ void DownloadThread(std::vector<Request> requests) {
     for (std::size_t k = 0; k < requests.size() && !g_cancel; ++k) {
         Request& r = requests[k];
         const std::string site = r.site.empty() ? std::string{"switch"} : r.site;
+        if (!r.icon.empty()) {
+            SetStatus("Downloading icons: " + std::to_string(k + 1) + " of " + std::to_string(requests.size()) + " (" + r.name + ")");
+            std::string error;
+            FetchIcon(r, error) ? ++icons : ++no_icon;
+            if (!error.empty()) {
+                last_error = error;
+            }
+            continue;
+        }
         // (its background, with its cover or alone: SteamGridDB's, by its name)
         const auto background = [&] {
             if (!want_backgrounds || r.background.empty() || r.name.empty() || g_cancel || (!r.force && HasBackground(r.background))) {
@@ -624,19 +668,25 @@ void DownloadThread(std::vector<Request> requests) {
     if (backgrounds != 0) {
         summary += ", " + std::to_string(backgrounds) + (backgrounds == 1 ? " background" : " backgrounds");
     }
+    if (icons != 0) {
+        summary += ", " + std::to_string(icons) + (icons == 1 ? " icon" : " icons");
+    }
+    if (no_icon != 0) {
+        summary += ", " + std::to_string(no_icon) + (no_icon == 1 ? " icon" : " icons") + " not found";
+    }
     if (missing != 0) {
         summary += ", " + std::to_string(missing) + " not on GameTDB";
     }
     if (unknown != 0) {
         summary += ", " + std::to_string(unknown) + (unknown == 1 ? " game" : " games") + " not found by name (Game settings, Covers: its GameTDB code)";
     }
-    if (fetched == 0 && backgrounds == 0 && !last_error.empty()) {
+    if (fetched == 0 && backgrounds == 0 && icons == 0 && !last_error.empty()) {
         summary += " (" + last_error + ")";
-    } else if (covers_asked == 0 && backgrounds == 0 && last_error.empty()) {
+    } else if (covers_asked == 0 && backgrounds == 0 && icons == 0 && no_icon == 0 && last_error.empty()) {
         summary = "Every game has its cover and its background";
     }
     SetStatus(summary);
-    if (fetched != 0 || named != 0 || backgrounds != 0) {
+    if (fetched != 0 || named != 0 || backgrounds != 0 || icons != 0) {
         ForgetFound();
         g_changed = true;
     }
@@ -779,9 +829,11 @@ std::string CodeFor(const Flow::Game& game) {
     if (!id.empty()) {
         std::lock_guard lock{g_codes_mutex};
         ReadCodes();
-        for (const std::string& key : {id, Upper(id)}) {
-            if (const auto it = g_codes.find(key); it != g_codes.end() && !it->second.empty()) {
-                return it->second;
+        for (const std::string& one : IdsFor(id)) {
+            for (const std::string& key : {one, Upper(one)}) {
+                if (const auto it = g_codes.find(key); it != g_codes.end() && !it->second.empty()) {
+                    return it->second;
+                }
             }
         }
     }
@@ -872,7 +924,9 @@ void EnsureFolders() {
                    "with no line in ids.txt is looked up by its name in GameTDB's own list of games\n"
                    "(kept here as gametdb-names.txt; a plugin's games in their site's, gametdb-names-3ds.txt,\n"
                    "gametdb-names-wii.txt...), and the code found is written in ids.txt. A game's\n"
-                   "own settings (Covers) can give its code by hand. A game with no cover shows its icon.\n",
+                   "own settings (Covers) can give its code by hand. A game with no cover shows its icon;\n"
+                   "one whose files have no icon has it downloaded with the covers, from api.nlib.cc or,\n"
+                   "a Switch 2 game's, from Nintendo's picture server (img-eshop.cdn.nintendo.net).\n",
                    f);
         std::fclose(f);
     }
@@ -939,6 +993,25 @@ bool StartDownload(const std::vector<Flow::Game>& games, bool force) {
         }
         if (game.id.empty()) {
             continue;
+        }
+        // (every icon a game's files have is in the cache by now: one that isn't there is one they don't have)
+        if (game.IsGame() && game.title_id && !Flow::Exists(std::string{Flow::kCache} + "/" + game.id + ".jpg")) {
+            char id[24];
+            std::snprintf(id, sizeof id, "%016llX", static_cast<unsigned long long>(Nup::ListedId(game.title_id)));
+            Request r;
+            r.id = game.id;
+            r.name = game.title;
+            // (nlib, github.com/ghost-land/nlib-api, has the Switch's games and none of the Switch 2's (2026-12-31): theirs are where
+            // the shop has them)
+            if (id[1] != '4') {
+                r.icon.push_back(std::string{"https://api.nlib.cc/nx/"} + id + "/icon/512/512");
+            }
+            if (std::string shop = Nup::KnownIcon(game.title_id); !shop.empty()) {
+                r.icon.push_back(std::move(shop));
+            }
+            if (!r.icon.empty()) {
+                requests.push_back(std::move(r));
+            }
         }
         if (!force && HasFile(game)) {
             background_only(game);

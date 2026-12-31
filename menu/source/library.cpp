@@ -544,12 +544,40 @@ std::string PlainName(std::string name) {
 
 /// Where a game folder keeps its control data and pictures: at its top, in control/, or in the loose romfs/ (as a dump
 /// of the game's files has it): in romfs/control/ there.
-const char* const kFolderDataDirs[] = {"", "/control", "/romfs", "/romfs/control"};
+/// Then in any other folder at its top, and, of "Game/base" or "Game/updates/<number>", in "Game" and the folders at its top
+/// that are no part of the game themselves ("Game/control/", "Game/meta/").
+std::vector<std::string> FolderDataDirs(const std::string& card_path) {
+    std::vector<std::string> dirs;
+    for (const char* sub : {"", "/control", "/romfs", "/romfs/control"}) {
+        dirs.push_back(card_path + sub);
+    }
+    const auto inside = [&](const std::string& of, bool parts) {
+        for (const std::string& name : ListFolders(of)) {
+            const std::string low = Lower(name);
+            if (name[0] != '.' && low != "exefs" && low != "romfs" && low != "aoc" && low != "romfs.bin" && low != "mods" &&
+                !(parts && (BaseNamed(name) || UpdateNamed(name) || AddonNamed(name) || IsGameFolder(of + "/" + name)))) {
+                dirs.push_back(of + "/" + name);
+            }
+        }
+    };
+    inside(card_path, false);
+    // (only up from a folder named as a part of a game: above any other is the folder of all the games)
+    std::string at = card_path;
+    for (int up = 0; up < 2 && at.rfind('/') != std::string::npos && at.rfind('/') != 0; ++up) {
+        const std::string name = at.substr(at.rfind('/') + 1);
+        at.resize(at.rfind('/'));
+        if (BaseNamed(name) || UpdateNamed(name)) {
+            dirs.push_back(at);
+            inside(at, true);
+            break;
+        }
+    }
+    return dirs;
+}
 
 /// The control data (control.nacp) of a game folder, whichever of those places it is in: its bytes, or empty.
 std::vector<unsigned char> FolderNacp(const std::string& card_path) {
-    for (const char* sub : kFolderDataDirs) {
-        const std::string dir = card_path + sub;
+    for (const std::string& dir : FolderDataDirs(card_path)) {
         for (const char* name : {"/control.nacp", "/control/control.nacp"}) {
             const std::vector<unsigned char> nacp = ReadSmall(OnCard(dir + name), 1 << 20);
             if (!nacp.empty()) {
@@ -563,8 +591,7 @@ std::vector<unsigned char> FolderNacp(const std::string& card_path) {
 /// The icon picture of a game folder: icon.jpg, icon.png, or the control data's own (icon_<language>.dat, a JPEG),
 /// in the same places as the control data. A card path; empty when the folder has none.
 std::string FolderIconFile(const std::string& card_path) {
-    for (const char* sub : kFolderDataDirs) {
-        const std::string dir = card_path + sub;
+    for (const std::string& dir : FolderDataDirs(card_path)) {
         for (const char* name : {"/icon.jpg", "/icon.jpeg", "/icon.png", "/icon.dat", "/icon_AmericanEnglish.dat", "/icon_BritishEnglish.dat"}) {
             if (Exists(dir + name)) {
                 return dir + name;
@@ -681,7 +708,8 @@ Game ReadFolderGame(const std::string& card_path) {
             }
         }
     }
-    if (game.title.empty()) {
+    game.named = !game.title.empty();
+    if (!game.named && !Nup::KnownTitle(game.title_id, game.title, game.publisher)) {
         game.title = PlainName(game.file + ".x");
     }
     // its icon: icon.jpg (as unpacked here), icon.png, or the control data's own (icon_<language>.dat, a JPEG), in any of
@@ -1159,6 +1187,14 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
         if (!games[u].version.empty()) {
             games[of].version = games[u].version;
         }
+        // (an update's control data names the game too, when the game's own folder has none; its icon is kept by the title id)
+        if (!games[of].named && games[u].named) {
+            games[of].named = true;
+            games[of].title = games[u].title;
+            if (!games[u].publisher.empty()) {
+                games[of].publisher = games[u].publisher;
+            }
+        }
     }
     for (Game& game : games) {
         // (its add-on content, "Game/dlc/<title id>/", as in a folder's own aoc/, or named by its number; or "Game/dlc/" itself, of
@@ -1418,18 +1454,20 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
 
     // What was read before: a line for each container (name, size, time, then what it said).
     const std::string cache_path = std::string{kCache} + "/library.txt";
+    // (and with which list of names: with a longer one, a game that doesn't say its name may have it now)
+    const std::string read_with = "names" + std::to_string(Nup::KnownTitles());
     std::map<std::string, std::vector<std::string>> known;
     if (std::FILE* f = std::fopen(OnCard(cache_path).c_str(), "rb")) {
         char line[2048];
         while (std::fgets(line, sizeof line, f)) {
             // (the line's end only is taken off: its last fields are empty for a game that can
-            // be started, and the tabs between them are what makes them nine)
+            // be started, and the tabs between them are what makes them ten)
             std::string text = line;
             while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
                 text.pop_back();
             }
             std::vector<std::string> fields = Split(text, '\t');
-            if (fields.size() >= 9) {
+            if (fields.size() >= 10 && fields[9] == read_with) {
                 known[fields[0]] = std::move(fields);
             }
         }
@@ -1522,7 +1560,7 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
             // (the file's own name without ".nup"; of parts, what their names have in common, or their folder's name)
             game.title = find.found.name.empty() ? game.file : PlainName(find.found.name + ".x");
         }
-        lines.push_back({game.path, size_text, time_text, game.id, game.title, game.publisher, game.version, game.note, game.error});
+        lines.push_back({game.path, size_text, time_text, game.id, game.title, game.publisher, game.version, game.note, game.error, read_with});
         // (a NUP holds a native game or an enhanced edition: which, is told by its id; told for sure once it is unpacked)
         game.kind = game.title_id == 0 ? 0 : (game.title_id >> 56) == 0x04 ? 2 : 3;
         games.push_back(std::move(game));
@@ -1774,7 +1812,10 @@ void LoadIcon(Game& game, int& budget) {
     }
     std::vector<std::uint8_t> raw;
     if (game.form == Game::Form::Folder) {
-        const std::string at = FolderIconFile(game.path);
+        std::string at = FolderIconFile(game.path);
+        if (at.empty() && !game.update_folder.empty()) {
+            at = FolderIconFile(game.update_folder);
+        }
         if (!at.empty()) {
             raw = ReadSmall(OnCard(at), 1 << 20);
         }

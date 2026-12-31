@@ -2596,6 +2596,16 @@ Request App::UpdateInner(const Input& in, float dt) {
     }
     if (Covers::TakeChanged()) {
         Covers::Reset();
+        // (an icon may have come too, for a game whose files have none: looked for again, and the case made without it made again)
+        for (std::vector<Game>* list : {&library, &games}) {
+            for (Game& g : *list) {
+                if (g.IsGame() && g.icon.empty()) {
+                    g.icon_tried = false;
+                }
+            }
+        }
+        made.clear();
+        made_under.clear();
         Notice(Covers::Status());
     }
     PollUsbScan();
@@ -7151,7 +7161,8 @@ std::vector<App::Row> App::SettingsRows() {
     }
     rows.push_back({"Download missing covers", Covers::Downloading() ? "Working..." : std::to_string(with_cover) + " of " + std::to_string(listed),
                     status.empty() ? std::string{"Download from GameTDB the covers the games don't have yet. A game GameTDB's code isn't "
-                                                 "known for is looked up by its name (Find by name, below)."}
+                                                 "known for is looked up by its name (Find by name, below). A game whose files have no "
+                                                 "icon has it from api.nlib.cc, or a Switch 2 game from Nintendo's picture server."}
                                    : status,
                     false});
     rows.push_back({"Receive files from a computer", "A", "Receive files over Wi-Fi on port 28302.", false});
