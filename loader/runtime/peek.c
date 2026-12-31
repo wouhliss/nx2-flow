@@ -57,7 +57,21 @@ static u32 open_file(void *handle, const char *path, int mode) {
     copy(p, path);
     u32 (*f)(void *, const char *, int) = real(OPEN_FILE, &real_open);
     const u32 rc = f ? f(handle, path, mode) : 0x202;
-    nx2_log("[peek] nn::fs::OpenFile \"%s\" (mode %u): %x\n", p, (u64)mode, (u64)rc);
+    // (A file opened again right after itself is counted, not said again: a game reads one large file so, thousands of times as it
+    // starts. One that couldn't be opened is always said, and is on the card before the game goes on: it may be why the game ends.)
+    static u64 last;
+    static u32 again;
+    u64 name = 14695981039346656037ull;
+    for (const char *c = path; c && *c; c++) name = (name ^ (u8)*c) * 1099511628211ull;
+    if (rc) {
+        nx2_log("[peek] nn::fs::OpenFile \"%s\" (mode %u): %x\n", p, (u64)mode, (u64)rc);
+    } else if (__atomic_exchange_n(&last, name, __ATOMIC_RELAXED) == name) {
+        __atomic_fetch_add(&again, 1, __ATOMIC_RELAXED);
+    } else {
+        const u32 times = __atomic_exchange_n(&again, 0, __ATOMIC_RELAXED);
+        if (times) nx2_log_soon("[peek] (the file opened before this one: %u more times)\n", (u64)times);
+        nx2_log_soon("[peek] nn::fs::OpenFile \"%s\" (mode %u): 0\n", p, (u64)mode);
+    }
     for (const char *c = p; *c; c++)
         if (c[0] == 'H' && c[1] == 'e' && c[2] == 'a' && c[3] == 'p' && c[4] == 'D' && c[5] == 'e' && c[6] == 'f') dump_next = 1;
     return rc;

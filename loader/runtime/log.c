@@ -51,11 +51,9 @@ static void put_num(char *line, int *n, u64 v, unsigned base, int min, int upper
     while (k) put(line, n, t[--k]);
 }
 
-void nx2_log(const char *fmt, ...) {
+static void log_line(int wait, const char *fmt, va_list ap) {
     char line[512];
     int n = 0;
-    va_list ap;
-    va_start(ap, fmt);
     for (const char *f = fmt; *f; f++) {
         if (*f != '%') {
             put(line, &n, *f);
@@ -84,7 +82,6 @@ void nx2_log(const char *fmt, ...) {
         default: put(line, &n, *f); break;
         }
     }
-    va_end(ap);
     const u64 at = __atomic_fetch_add(&ring_in, (u64)n, __ATOMIC_SEQ_CST);
     for (int k = 0; k < n; k++) ring[(at + (u64)k) & (RING - 1)] = line[k];
     // A thread of the game's in a stretch where its SDK has said it isn't to be taken off its core (the count in the thread's own
@@ -94,8 +91,23 @@ void nx2_log(const char *fmt, ...) {
     svcOutputDebugString(line, (u64)n);
     // With the game running, the line is on the card before its caller goes on: a fault ends the program at once on a Switch 2, and
     // the lines of the 50 ms before it were lost with it. (Only system calls here: the writer thread does the writing.)
-    if (waiting)
+    if (wait && waiting)
         for (int k = 0; k < 1000 && flushed < at + (u64)n; k++) svcSleepThread(500000);
+}
+void nx2_log(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    log_line(1, fmt, ap);
+    va_end(ap);
+}
+// The same, and its caller goes on at once: the writer thread has the line on the card a few milliseconds later. For what a game does
+// thousands of times as it loads (peek.c): waited for, each of those lines held the game some 5 ms, and a game that opens one file
+// 8000 times as it starts was held most of a minute by the detailed log (a console's logs, 2026-12-31).
+void nx2_log_soon(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    log_line(0, fmt, ap);
+    va_end(ap);
 }
 void nx2_log_wait(int on) { waiting = on; }
 
@@ -157,7 +169,7 @@ void nx2_crash_now(const char *why) {
 }
 void nx2_closing(void) { closing = 1; }
 
-static void crash_file(const char *why, const char *detail, const char *log_path) {
+static void crash_file(const char *why, const char *detail, const char *more, const char *log_path) {
     FILE *out = fopen(NX2_F("crash.txt"), "w");
     if (!out) return;
     const u32 hos = hosversionGet();
@@ -174,6 +186,7 @@ static void crash_file(const char *why, const char *detail, const char *log_path
     fprintf(out, "written:  %s (UTC, the console's clock)\n", when);
     fprintf(out, "ended:    %s\n", why);
     if (detail && *detail) fprintf(out, "console's record: %s\n", detail);
+    if (more && *more) fprintf(out, "where it was, by that record (addresses of this run: the log's lines \"[load] main: whole, at\" say where each module is):\n%s", more);
     fprintf(out, "\nTo report this, send this file as it is. It has no personal data: the port's own log follows.\n");
     fprintf(out, "--------------------------------------------------------------------------------\n");
     FILE *in = fopen(log_path, "rb");
@@ -239,7 +252,7 @@ static void writer_main(void *arg) {
 #endif
         flush();
         if (crash_now) {
-            crash_file(crash_why, NULL, NX2_F("log.txt"));
+            crash_file(crash_why, NULL, NULL, NX2_F("log.txt"));
             remove(NX2_F("running"));
             crash_now = 0;
         }
@@ -248,7 +261,7 @@ static void writer_main(void *arg) {
             remove(NX2_F("running"));
         }
         if (q) {
-            if (crash_why) crash_file(crash_why, NULL, NX2_F("log.txt"));
+            if (crash_why) crash_file(crash_why, NULL, NULL, NX2_F("log.txt"));
             remove(NX2_F("running"));
             written = 1;
             return;  // (its thread ends: nothing of this program may run once it has gone back to the homebrew menu, which
@@ -277,16 +290,17 @@ void nx2_log_start(void) {
         fclose(left);
 #ifdef __SWITCH2__
         char record[160] = "";
+        static char more[6000];
         struct stat st;
         const s64 ended = began && !stat(NX2_F("log.txt"), &st) && st.st_mtime > began ? (s64)st.st_mtime : 0;
-        int nx2_erpt_last(char *to, size_t size, s64 from, s64 to_time);
-        const int fault = began ? nx2_erpt_last(record, sizeof record, began, ended) : -1;
+        int nx2_erpt_last(char *to, size_t size, char *more, size_t more_size, s64 from, s64 to_time);
+        const int fault = began ? nx2_erpt_last(record, sizeof record, more, sizeof more, began, ended) : -1;
         if (fault > 0) {
-            crash_file("the console closed the program for a fault", record, NX2_F("log.txt"));
+            crash_file("the console closed the program for a fault", record, more, NX2_F("log.txt"));
             before = "[nx2] the run before this one ended in a fault, by the console's own record: <folder>/crash.txt has its log" "\n";
         } else if (fault < 0) {
             crash_file("the run ended with no word to the program, and the console's records couldn't be asked: it was closed from the HOME menu, "
-                       "or the console was turned off, or it ended in a fault", NULL, NX2_F("log.txt"));
+                       "or the console was turned off, or it ended in a fault", NULL, NULL, NX2_F("log.txt"));
             before = "[nx2] the run before this one ended with no word; the console's records couldn't be asked: <folder>/crash.txt has its log" "\n";
         } else
             before = "[nx2] the run before this one was closed from outside (the HOME menu, or the console turned off): the console recorded no fault" "\n";
