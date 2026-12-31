@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include <dirent.h>
@@ -25,6 +26,7 @@
 #include <switch.h>
 
 #include "lz4b.h"
+#include "lz4_pack.h"
 #include "zstd.h"
 #include "kind.h"
 #include "../../loader/runtime/loose_names.h"
@@ -151,7 +153,9 @@ public:
             }
             in_part += take;
             written += take;
-            g_done += take;
+            if (counted) {
+                g_done += take;
+            }
             p += take;
             n -= take;
         }
@@ -179,6 +183,7 @@ public:
         }
     }
     u64 written{};
+    bool counted{true}; // (what is written is the work done; false: the caller counts it another way)
 
 private:
     bool OpenNext() {
@@ -2782,18 +2787,28 @@ bool NpdmWithSdCard(std::vector<u8>& npdm) {
 /// prepare: 0, unpacked; 1, a 32-bit game prepared in place of unpacked: its code only, with the module that reads its files from
 /// its NSP (and its update's) where they are (loader/rom32), and their map, rom32.map; 2, a 64-bit game prepared: its code only and
 /// the map, romfs.map, by which the stand-in module that goes in with it at its start (the kaiHEN fork's standin) reads its files.
-void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want, int prepare) {
-    const bool rom32 = prepare == 1;
-    std::string error;
-    const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".unpacking";
+/// A game of an NSP, of a game card's dump or of the card itself, opened with the keys, its update's over it: its program, and the
+/// sections that have its modules and its files.
+struct OpenedGame {
     Keys keys;
     Nsp nsp, update;
+    Nca* program{};
+    const Section* exefs{};
+    const Section* romfs{};
+    std::map<std::string, Pfs0Entry> modules;
+};
+bool OpenGame(const std::string& path, const std::string& update_path, const std::string& keys_path, u64 want, int prepare, OpenedGame& g,
+              std::string& error) {
+    Keys& keys = g.keys;
+    Nsp& nsp = g.nsp;
+    Nsp& update = g.update;
     bool ok = LoadKeys(keys_path, keys);
     if (!ok) {
         error = "could not read console keys: " + keys_path;
     }
     ok = ok && OpenNsp(path, keys, nsp, error, want);
-    Nca* program = nsp.program;
+    Nca*& program = g.program;
+    program = nsp.program;
     if (ok && !update_path.empty()) {
         // the game as its update leaves it: the update's program (an update brings all of it), and the game's RomFS with the
         // update's patch over it
@@ -2816,9 +2831,9 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             }
         }
     }
-    const Section* exefs = nullptr;
-    const Section* romfs = nullptr;
-    std::map<std::string, Pfs0Entry> modules;
+    const Section*& exefs = g.exefs;
+    const Section*& romfs = g.romfs;
+    auto& modules = g.modules;
     if (ok) {
         for (const Section& s : program->sections) {
             if (s.fs == 1 && s.has_data && !exefs) {
@@ -2853,6 +2868,20 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             }
         }
     }
+    return ok;
+}
+
+void RunNsp(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want, int prepare) {
+    const bool rom32 = prepare == 1;
+    std::string error;
+    const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".unpacking";
+    OpenedGame game;
+    bool ok = OpenGame(path, update_path, keys_path, want, prepare, game, error);
+    Nsp& nsp = game.nsp;
+    Nca* program = game.program;
+    const Section* exefs = game.exefs;
+    const Section* romfs = game.romfs;
+    const auto& modules = game.modules;
     if (ok) {
         u64 total = 0;
         for (const auto& [name, e] : modules) {
@@ -3395,10 +3424,13 @@ void RunDeleteLoose(std::vector<std::string> folders) {
 
 // ---------------------------------------------------------------------------------------------
 // An unpacked game made into one NUP file (docs/nup-lz4b.md; loader/runtime/nup_toc.h): its files and its update's laid over them as
-// one package, its add-on content as one package each. Nothing is compressed: what nx2-flow unpacks, the CPU unpacks as the game runs,
-// and most of a game's files are compressed by the game already. Every file is written with its SHA-256, then the whole is read back.
+// one package, its add-on content as one package each. Compressed only if asked (NupPack): what nx2-flow unpacks, the CPU unpacks as the
+// game runs, and most of a game's files are compressed by the game already. Every file is written with its SHA-256, then all is read back.
 
-/// Where a file's bytes are: a file of the card, or a stretch of a romfs.bin (readers[reader]).
+/// Bytes read at a place of something: a romfs.bin, or a section of a game card.
+using ReadBytes = std::function<bool(u64 at, void* to, std::size_t size)>;
+
+/// Where a file's bytes are: a file of the card, or a stretch of what readers[reader] reads.
 struct NupSource {
     std::string path;
     u64 size{}, at{};
@@ -3417,37 +3449,14 @@ struct NupLayer {
 struct NupMaking {
     std::vector<NupLayer> layers;
     std::vector<NupSource> from;
-    std::vector<std::unique_ptr<Nup::Reader>> readers;
+    std::vector<ReadBytes> readers;
 };
 
-/// A RomFS image (one file, or a folder of its parts) and its files, by its own tables.
-bool ListImage(const std::string& path, NupTree& files, NupMaking& m, std::string& error) {
-    std::vector<Nup::Part> parts;
-    struct stat st;
-    if (stat(path.c_str(), &st) != 0) {
-        error = "could not open " + path;
-        return false;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        for (int k = 0; k < kRomfsMostParts; ++k) {
-            char name[8];
-            std::snprintf(name, sizeof name, "/%02d", k);
-            if (stat((path + name).c_str(), &st) != 0) {
-                break;
-            }
-            parts.push_back({path + name, static_cast<u64>(st.st_size)});
-        }
-    } else {
-        parts.push_back({path, static_cast<u64>(st.st_size)});
-    }
-    u64 whole = 0;
-    for (const Nup::Part& p : parts) {
-        whole += p.size;
-    }
+/// A RomFS image's files, by its own tables. `path`: what it is called when it can't be read.
+bool ListRomfsImage(ReadBytes read, u64 whole, const std::string& path, NupTree& files, NupMaking& m, std::string& error) {
     const std::string bad = path + " is not a RomFS, or is damaged";
-    auto reader = std::make_unique<Nup::Reader>(parts);
     u8 h[0x50];
-    if (parts.empty() || !reader->ReadAt(0, h, sizeof h) || Rd64(h) != 0x50) {
+    if (whole < sizeof h || !read(0, h, sizeof h) || Rd64(h) != 0x50) {
         error = bad;
         return false;
     }
@@ -3458,7 +3467,7 @@ bool ListImage(const std::string& path, NupTree& files, NupMaking& m, std::strin
         return false;
     }
     std::vector<u8> dirs(static_cast<std::size_t>(dirs_size)), entries(static_cast<std::size_t>(files_size));
-    if ((dirs_size && !reader->ReadAt(dirs_at, dirs.data(), dirs.size())) || (files_size && !reader->ReadAt(files_at, entries.data(), entries.size()))) {
+    if ((dirs_size && !read(dirs_at, dirs.data(), dirs.size())) || (files_size && !read(files_at, entries.data(), entries.size()))) {
         error = "could not read " + path;
         return false;
     }
@@ -3495,8 +3504,36 @@ bool ListImage(const std::string& path, NupTree& files, NupMaking& m, std::strin
             m.from.push_back({path, size, data_at + off, number, 0, true});
         }
     }
-    m.readers.push_back(std::move(reader));
+    m.readers.push_back(std::move(read));
     return true;
+}
+
+/// A RomFS image (one file, or a folder of its parts) and its files, by its own tables.
+bool ListImage(const std::string& path, NupTree& files, NupMaking& m, std::string& error) {
+    std::vector<Nup::Part> parts;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        error = "could not open " + path;
+        return false;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        for (int k = 0; k < kRomfsMostParts; ++k) {
+            char name[8];
+            std::snprintf(name, sizeof name, "/%02d", k);
+            if (stat((path + name).c_str(), &st) != 0) {
+                break;
+            }
+            parts.push_back({path + name, static_cast<u64>(st.st_size)});
+        }
+    } else {
+        parts.push_back({path, static_cast<u64>(st.st_size)});
+    }
+    u64 whole = 0;
+    for (const Nup::Part& p : parts) {
+        whole += p.size;
+    }
+    const auto reader = std::make_shared<Nup::Reader>(parts);
+    return ListRomfsImage([reader](u64 at, void* to, std::size_t n) { return reader->ReadAt(at, to, n); }, whole, path, files, m, error);
 }
 
 /// A folder's files: its romfs.bin, else its loose romfs/ (as the game loader takes them). False only for one that can't be read.
@@ -3560,6 +3597,20 @@ void PutFact(std::vector<u8>& facts, int kind, const void* data, std::size_t siz
     std::memcpy(facts.data() + at + 8, data, size);
 }
 
+/// What a package says of its game. (Readers number the facts from where the NPDM is: without one, from 0.)
+void PutFacts(NupLayer& l, const std::vector<u8>& npdm, const std::vector<u8>& nacp, const std::vector<u8>& icon, const std::string& version,
+              const std::string& title, const std::string& publisher) {
+    const int first = npdm.empty() ? 0 : 1;
+    PutFact(l.facts, first, npdm.data(), npdm.size());
+    PutFact(l.facts, first + 1, nacp.data(), nacp.size());
+    if (icon.size() > 4 && icon[0] == 0xFF && icon[1] == 0xD8) {
+        PutFact(l.facts, first + 2, icon.data(), icon.size());
+    }
+    PutFact(l.facts, first + 3, version.data(), version.size());
+    PutFact(l.facts, first + 4, title.data(), title.size());
+    PutFact(l.facts, first + 5, publisher.data(), publisher.size());
+}
+
 /// What the file is to hold: the game with its update's files over its own and its update's program in place of its own, then its
 /// add-on content.
 bool PlanFolder(const FolderSource& src, NupMaking& m, std::string& error) {
@@ -3598,16 +3649,7 @@ bool PlanFolder(const FolderSource& src, NupMaking& m, std::string& error) {
     if (const auto it = game.exefs.find("main.npdm"); it != game.exefs.end()) {
         npdm = ReadAll(m.from[it->second.second].path);
     }
-    // (readers number the facts from where the NPDM is: without one, from 0)
-    const int first = npdm.empty() ? 0 : 1;
-    PutFact(game.facts, first, npdm.data(), npdm.size());
-    PutFact(game.facts, first + 1, src.nacp.data(), src.nacp.size());
-    if (src.icon.size() > 4 && src.icon[0] == 0xFF && src.icon[1] == 0xD8) {
-        PutFact(game.facts, first + 2, src.icon.data(), src.icon.size());
-    }
-    PutFact(game.facts, first + 3, src.version.data(), src.version.size());
-    PutFact(game.facts, first + 4, src.title.data(), src.title.size());
-    PutFact(game.facts, first + 5, src.publisher.data(), src.publisher.size());
+    PutFacts(game, npdm, src.nacp, src.icon, src.version, src.title, src.publisher);
     m.layers.push_back(std::move(game));
     for (const auto& [title, folder] : src.addons) {
         NupLayer addon;
@@ -3753,12 +3795,6 @@ bool MakeTable(NupMaking& m, NupTable& t, std::string& error) {
     return true;
 }
 
-bool PatchStart(const std::string& path, const std::vector<u8>& bytes) {
-    std::FILE* f = std::fopen(path.c_str(), "r+b");
-    const bool ok = f && std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
-    return f && std::fclose(f) == 0 && ok;
-}
-
 /// The parts of a NUP made here: the one file, or 00, 01... in its folder.
 std::vector<Nup::Part> MadeParts(const std::string& path) {
     std::vector<Nup::Part> parts;
@@ -3780,78 +3816,313 @@ std::vector<Nup::Part> MadeParts(const std::string& path) {
     return parts;
 }
 
-void RunMakeNup(FolderSource src, std::string into) {
-    std::string error;
+/// One file of the game's put in the NUP, compressed or not (NupPack), and what its row of the table is to say. What it writes of a
+/// large file's block table is only known at its end: kept in `later`, to be written over the zeros left for it.
+class NupWriter {
+public:
+    struct Later {
+        u64 at;
+        std::vector<u8> bytes;
+    };
+    NupWriter(NupMaking& m, Out& out, NupPack pack) : m{m}, out{out}, pack{pack}, block(kBatch) {
+        if (pack != NupPack::None) {
+            rooms = std::vector<Lz4Pack::Room>(kWorkers);
+            packed.resize(kBatch);
+        }
+        if (pack == NupPack::Small) {
+            zstd = ZSTD_createCCtx();
+        }
+    }
+    ~NupWriter() {
+        ZSTD_freeCCtx(zstd);
+    }
+    NupWriter(const NupWriter&) = delete;
+    NupWriter& operator=(const NupWriter&) = delete;
+
+    std::vector<Later> later;
+
+    bool Put(const NupSource& s, bool code, u8* row, std::string& error) {
+        Sha256Context sha;
+        sha256ContextCreate(&sha);
+        std::FILE* f = nullptr;
+        if (s.size && s.reader < 0) {
+            f = std::fopen(s.path.c_str(), "rb");
+            if (!f) {
+                error = "could not open " + s.path;
+                return false;
+            }
+            std::setvbuf(f, nullptr, _IONBF, 0);
+        }
+        u64 place = 0; // (of the card's file: where it is read next)
+        const ReadBytes read = [&](u64 at, void* to, std::size_t n) {
+            if (g_cancel) {
+                return false;
+            }
+            bool ok;
+            if (f) {
+                ok = (at == place || fseeko(f, static_cast<off_t>(at), SEEK_SET) == 0) && std::fread(to, 1, n, f) == n;
+                place = ok ? at + n : ~0ull;
+            } else {
+                ok = m.readers[static_cast<std::size_t>(s.reader)](s.at + at, to, n);
+            }
+            if (!ok) {
+                error = "could not read " + s.path;
+            }
+            return ok;
+        };
+        const u64 from = out.written;
+        int codec = 0;
+        bool ok = true;
+        // (a program's modules are read once, whole, as the game starts: kept as they are. A small file saves less than it costs to look
+        // up its blocks)
+        if (pack != NupPack::None && !code && s.size >= (pack == NupPack::Small ? 0x1000u : 0x20000u)) {
+            if (s.size <= kWhole) {
+                ok = PutWhole(s, read, sha, codec);
+            } else {
+                bool shrinks = false;
+                ok = Shrinks(s, read, shrinks) && (shrinks ? PutBlocks(s, read, sha, codec) : PutPlain(s, read, sha));
+            }
+        } else {
+            ok = PutPlain(s, read, sha);
+        }
+        if (f) {
+            std::fclose(f);
+        }
+        if (s.size) {
+            Wr64(row + 0x10, from);
+            Wr64(row + 0x18, out.written - from);
+        }
+        row[0x40] = static_cast<u8>(codec);
+        sha256ContextGetHash(&sha, row + 0x20);
+        return ok && out.Zeros(-out.written & 15);
+    }
+
+private:
+    static constexpr std::size_t kBatch = 4u << 20, kBlocks = kBatch / Lz4Pack::kBlock;
+    static constexpr int kWorkers = 2;
+    // (a file up to this is packed in memory, and only then is it known to be worth it. It is also the largest the game loader is given
+    // in Zstandard, which it unpacks whole at the first read of it)
+    static constexpr u64 kWhole = 16u << 20;
+
+    bool PutPlain(const NupSource& s, const ReadBytes& read, Sha256Context& sha) {
+        for (u64 at = 0; at < s.size;) {
+            const std::size_t take = static_cast<std::size_t>(std::min<u64>(block.size(), s.size - at));
+            if (!read(at, block.data(), take)) {
+                return false;
+            }
+            sha256ContextUpdate(&sha, block.data(), take);
+            if (!out.Write(block.data(), take)) {
+                return false;
+            }
+            at += take;
+            g_done += take;
+        }
+        return true;
+    }
+
+    /// Blocks of `data` packed, on the cores the screen isn't drawn by: sizes[k] is what block k takes at packed + k * 64 KiB, or its own
+    /// size when it is to be kept as it is.
+    void PackBlocks(const u8* data, std::size_t size) {
+        const std::size_t count = (size + Lz4Pack::kBlock - 1) / Lz4Pack::kBlock;
+        std::atomic<std::size_t> next{0};
+        const auto work = [&](int which) {
+#ifdef __SWITCH__
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, which + 1, 1u << (which + 1));
+#endif
+            for (std::size_t k; (k = next++) < count;) {
+                const std::size_t n = std::min(Lz4Pack::kBlock, size - k * Lz4Pack::kBlock);
+                const std::size_t got = Lz4Pack::Pack(data + k * Lz4Pack::kBlock, n, packed.data() + k * Lz4Pack::kBlock, n - 1,
+                                                      rooms[static_cast<std::size_t>(which)]);
+                sizes[k] = static_cast<u32>(got ? got : n);
+            }
+        };
+        std::thread other;
+        if (count > 1) {
+            other = std::thread{work, 1};
+        }
+        std::thread first{work, 0};
+        first.join();
+        if (other.joinable()) {
+            other.join();
+        }
+    }
+
+    /// The table of an LZ4B file (docs/nup-lz4b.md): its head, and room for where each block is.
+    static std::vector<u8> BlockTable(u64 size) {
+        const u64 count = (size + Lz4Pack::kBlock - 1) / Lz4Pack::kBlock;
+        std::vector<u8> t(static_cast<std::size_t>(16 + (count + 1) * 8));
+        std::memcpy(t.data(), "LZ4B", 4);
+        Wr32(t.data() + 4, 16);
+        Wr32(t.data() + 8, static_cast<u32>(count));
+        Wr64(t.data() + 16, t.size());
+        return t;
+    }
+
+    bool PutWhole(const NupSource& s, const ReadBytes& read, Sha256Context& sha, int& codec) {
+        const std::size_t n = static_cast<std::size_t>(s.size);
+        whole.resize(n);
+        if (!read(0, whole.data(), n)) {
+            return false;
+        }
+        sha256ContextUpdate(&sha, whole.data(), n);
+        made.clear();
+        if (pack == NupPack::Small) {
+            made.resize(ZSTD_compressBound(n));
+            const std::size_t got = ZSTD_compressCCtx(zstd, made.data(), made.size(), whole.data(), n, 3);
+            made.resize(ZSTD_isError(got) ? n : got);
+            codec = 1;
+        } else {
+            made = BlockTable(n);
+            std::size_t k = 0;
+            for (std::size_t at = 0; at < n; at += kBatch) {
+                const std::size_t take = std::min(kBatch, n - at);
+                PackBlocks(whole.data() + at, take);
+                for (std::size_t b = 0; b * Lz4Pack::kBlock < take; ++b, ++k) {
+                    const std::size_t raw = std::min(Lz4Pack::kBlock, take - b * Lz4Pack::kBlock);
+                    const u8* p = sizes[b] == raw ? whole.data() + at + b * Lz4Pack::kBlock : packed.data() + b * Lz4Pack::kBlock;
+                    made.insert(made.end(), p, p + sizes[b]);
+                    Wr64(made.data() + 16 + 8 * (k + 1), made.size());
+                }
+            }
+            codec = 2;
+        }
+        g_done += n;
+        if (made.size() > n - n / 20) { // (less than a twentieth saved: not worth unpacking)
+            codec = 0;
+            return out.Write(whole.data(), n);
+        }
+        return out.Write(made.data(), made.size());
+    }
+
+    /// A large file's worth told by sixteen of its blocks, from one end to the other.
+    bool Shrinks(const NupSource& s, const ReadBytes& read, bool& shrinks) {
+        constexpr u64 kSamples = 16;
+        for (u64 k = 0; k < kSamples; ++k) {
+            const u64 at = (s.size - Lz4Pack::kBlock) / (kSamples - 1) * k;
+            if (!read(at, block.data() + k * Lz4Pack::kBlock, Lz4Pack::kBlock)) {
+                return false;
+            }
+        }
+        const std::size_t size = kSamples * Lz4Pack::kBlock;
+        PackBlocks(block.data(), size);
+        std::size_t kept = 0;
+        for (u64 k = 0; k < kSamples; ++k) {
+            kept += sizes[k];
+        }
+        shrinks = kept <= size - size / 20;
+        return true;
+    }
+
+    bool PutBlocks(const NupSource& s, const ReadBytes& read, Sha256Context& sha, int& codec) {
+        codec = 2;
+        const u64 from = out.written;
+        std::vector<u8> table = BlockTable(s.size);
+        if (!out.Zeros(table.size())) {
+            return false;
+        }
+        std::size_t k = 0;
+        for (u64 at = 0; at < s.size;) {
+            const std::size_t take = static_cast<std::size_t>(std::min<u64>(kBatch, s.size - at));
+            if (!read(at, block.data(), take)) {
+                return false;
+            }
+            sha256ContextUpdate(&sha, block.data(), take);
+            PackBlocks(block.data(), take);
+            for (std::size_t b = 0; b * Lz4Pack::kBlock < take; ++b, ++k) {
+                const std::size_t raw = std::min(Lz4Pack::kBlock, take - b * Lz4Pack::kBlock);
+                if (!out.Write((sizes[b] == raw ? block.data() : packed.data()) + b * Lz4Pack::kBlock, sizes[b])) {
+                    return false;
+                }
+                Wr64(table.data() + 16 + 8 * (k + 1), out.written - from);
+            }
+            at += take;
+            g_done += take;
+        }
+        later.push_back({from, std::move(table)});
+        return true;
+    }
+
+    NupMaking& m;
+    Out& out;
+    NupPack pack;
+    std::vector<u8> block, packed, whole, made;
+    std::vector<Lz4Pack::Room> rooms;
+    u32 sizes[kBlocks]{};
+    ZSTD_CCtx* zstd{};
+};
+
+/// Bytes written over what a file made here (or its parts, each of kRomfsPart but the last) has at `at`.
+bool WriteOver(const std::string& path, bool in_parts, u64 at, const std::vector<u8>& bytes) {
+    for (std::size_t done = 0; done < bytes.size();) {
+        const u64 where = at + done, in = in_parts ? where % kRomfsPart : where;
+        const std::size_t take = in_parts ? static_cast<std::size_t>(std::min<u64>(bytes.size() - done, kRomfsPart - in)) : bytes.size() - done;
+        char part[16] = "";
+        if (in_parts) {
+            std::snprintf(part, sizeof part, "/%02d", static_cast<int>(where / kRomfsPart));
+        }
+        std::FILE* f = std::fopen((path + part).c_str(), "r+b");
+        const bool ok = f && fseeko(f, static_cast<off_t>(in), SEEK_SET) == 0 && std::fwrite(bytes.data() + done, 1, take, f) == take;
+        if (!f || std::fclose(f) != 0 || !ok) {
+            return false;
+        }
+        done += take;
+    }
+    return true;
+}
+
+/// The NUP file `into` written of what was planned, read back and given its name.
+bool WriteNup(NupMaking& m, const std::string& into, NupPack pack, std::string& error) {
     const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".making";
-    NupMaking m;
+#ifdef __SWITCH__
+    s32 priority = 0; // (packing takes this thread's core, which is the screen's: under it, as ctr.cpp's Place)
+    if (pack != NupPack::None && R_SUCCEEDED(svcGetThreadPriority(&priority, CUR_THREAD_HANDLE))) {
+        svcSetThreadPriority(CUR_THREAD_HANDLE, static_cast<u32>(priority + 1));
+    }
+#endif
     NupTable t;
-    Stage("Listing the game's files...");
     RemoveTree(work);
-    bool ok = PlanFolder(src, m, error) && MakeTable(m, t, error);
-    u64 blob = (0x80 + t.toc.size() + 15) & ~15ull, size = blob + t.bytes;
+    bool ok = MakeTable(m, t, error);
+    const u64 blob = (0x80 + t.toc.size() + 15) & ~15ull;
+    u64 size = blob + t.bytes, plain = 0; // (size: with nothing compressed)
     for (const NupLayer& l : m.layers) {
         size += (l.facts.size() + 15) & ~15ull;
     }
+    std::set<u32> code;
+    for (const NupLayer& l : m.layers) {
+        for (const auto& [name, entry] : l.exefs) {
+            code.insert(entry.second);
+        }
+    }
+    for (const u32 k : t.order) {
+        plain += m.from[k].size;
+    }
     if (ok) {
+        // (how much a compressed one takes isn't known yet: one that doesn't fit is told as it is written)
         const u64 free = FreeSpace(Parent(into) + "/"), need = size + (64ull << 20);
-        if (free && free < need) {
+        if (pack == NupPack::None && free && free < need) {
             error = "needs " + std::to_string(need >> 20) + " MB free on the SD card, which has " + std::to_string(free >> 20) + " MB";
             ok = false;
         }
         std::lock_guard lock{g_mutex};
-        g_progress.total = size + t.bytes; // (written, then read back)
+        g_progress.total = plain * 2; // (written, then read back)
     }
     const bool in_parts = ok && RomfsInParts(Parent(into), size);
     if (ok) {
-        Stage("Writing " + std::to_string(t.order.size()) + " files into the NUP");
+        Stage("Writing " + std::to_string(t.order.size()) + " files into the NUP" + (pack == NupPack::None ? "" : ", compressed"));
         Out out;
+        out.counted = false;
+        NupWriter writer{m, out, pack};
         ok = (in_parts ? out.OpenParts(work, kRomfsPart) : out.Open(work)) && out.Zeros(blob);
         for (std::size_t k = 0; ok && k < m.layers.size(); ++k) {
             const std::vector<u8>& facts = m.layers[k].facts;
             Wr64(t.toc.data() + t.packages_at + 0x40 * k + 0x20, facts.empty() ? 0 : out.written);
             ok = out.Write(facts.data(), facts.size()) && out.Zeros(-out.written & 15);
         }
-        std::vector<u8> block(4u << 20);
         for (std::size_t k = 0; ok && k < t.order.size(); ++k) {
             const NupSource& s = m.from[t.order[k]];
-            Sha256Context sha;
-            sha256ContextCreate(&sha);
-            u8* entry = t.toc.data() + t.files_at + 0x50 * static_cast<std::size_t>(s.file);
-            if (s.size) {
-                Wr64(entry + 0x10, out.written);
-                Wr64(entry + 0x18, s.size);
-            }
-            std::FILE* f = nullptr;
-            if (s.size && s.reader < 0) {
-                f = std::fopen(s.path.c_str(), "rb");
-                if (!f) {
-                    error = "could not open " + s.path;
-                    ok = false;
-                    break;
-                }
-                std::setvbuf(f, nullptr, _IONBF, 0);
-            }
-            for (u64 at = 0; ok && at < s.size;) {
-                const std::size_t take = static_cast<std::size_t>(std::min<u64>(block.size(), s.size - at));
-                if (g_cancel) {
-                    ok = false;
-                } else if (f ? std::fread(block.data(), 1, take, f) != take
-                             : !m.readers[static_cast<std::size_t>(s.reader)]->ReadAt(s.at + at, block.data(), take)) {
-                    error = "could not read " + s.path;
-                    ok = false;
-                } else {
-                    sha256ContextUpdate(&sha, block.data(), take);
-                    ok = out.Write(block.data(), take);
-                    at += take;
-                }
-            }
-            if (f) {
-                std::fclose(f);
-            }
-            sha256ContextGetHash(&sha, entry + 0x20);
-            ok = ok && out.Zeros(-out.written & 15);
+            ok = writer.Put(s, code.count(t.order[k]) != 0, t.toc.data() + t.files_at + 0x50 * static_cast<std::size_t>(s.file), error);
         }
-        ok = out.Close() && ok && out.written == size;
+        ok = out.Close() && ok && (pack != NupPack::None || out.written == size);
         // the start, now that all is known: the superblock, then the table
         std::vector<u8> start(0x80 + t.toc.size());
         std::memcpy(start.data(), "NUP\x01", 4);
@@ -3863,10 +4134,13 @@ void RunMakeNup(FolderSource src, std::string into) {
         sha256ContextUpdate(&sha, t.toc.data(), t.toc.size());
         sha256ContextGetHash(&sha, start.data() + 0x18);
         Wr64(start.data() + 0x38, blob);
-        Wr64(start.data() + 0x40, size);
+        Wr64(start.data() + 0x40, out.written);
         Wr32(start.data() + 0x48, static_cast<u32>(m.layers.size()));
         std::memcpy(start.data() + 0x80, t.toc.data(), t.toc.size());
-        ok = ok && PatchStart(in_parts ? work + "/00" : work, start);
+        ok = ok && WriteOver(work, in_parts, 0, start);
+        for (const NupWriter::Later& l : writer.later) {
+            ok = ok && WriteOver(work, in_parts, l.at, l.bytes);
+        }
         if (!ok && error.empty()) {
             error = "could not write the NUP file (check free SD card space)";
         }
@@ -3888,6 +4162,151 @@ void RunMakeNup(FolderSource src, std::string into) {
     if (!ok) {
         RemoveTree(work);
     }
+    return ok;
+}
+
+void RunMakeNup(FolderSource src, std::string into, NupPack pack) {
+    std::string error;
+    NupMaking m;
+    Stage("Listing the game's files...");
+    const bool ok = PlanFolder(src, m, error) && WriteNup(m, into, pack, error);
+    Finished(ok, error);
+}
+
+/// A compressed RomFS section (LZ4 in blocks, their table after them) read at any place, a block kept from one read to the next.
+class PackedSection {
+public:
+    PackedSection(Nca& nca, const Section& s) : nca{nca}, s{s} {}
+    bool Open(std::string& error) {
+        std::vector<u8> t(static_cast<std::size_t>(s.packed_size));
+        if (t.size() < 0x4000 || !nca.Read(s, s.packed_off, t.data(), t.size())) {
+            error = "could not read RomFS block table";
+            return false;
+        }
+        total = Rd64(t.data() + 8);
+        const u32 buckets = Rd32(t.data() + 4);
+        for (u32 k = 0; k < buckets && 0x4000ull * (k + 1) + 0x10 <= t.size(); ++k) {
+            const u8* b = t.data() + 0x4000ull * (k + 1);
+            for (u32 e = 0; e < Rd32(b + 4); ++e) {
+                const u8* p = b + 0x10 + e * 0x18ull;
+                if (p + 0x18 > t.data() + t.size()) {
+                    break;
+                }
+                entries.push_back({Rd64(p), Rd64(p + 8), p[16], Rd32(p + 20)});
+            }
+        }
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.virt < b.virt; });
+        if (entries.empty() || entries[0].virt != 0) {
+            error = "gap in RomFS block table";
+            return false;
+        }
+        for (const Entry& e : entries) {
+            if (e.kind != 0 && e.kind != 1 && e.kind != 3) {
+                error = "unsupported RomFS block compression";
+                return false;
+            }
+        }
+        return true;
+    }
+    bool ReadAt(u64 at, void* to, std::size_t n) {
+        u8* p = static_cast<u8*>(to);
+        while (n) {
+            const auto next = std::upper_bound(entries.begin(), entries.end(), at, [](u64 v, const Entry& e) { return v < e.virt; });
+            if (at >= total || next == entries.begin()) {
+                return false;
+            }
+            const Entry& e = *(next - 1);
+            const u64 end = next == entries.end() ? total : next->virt, in = at - e.virt;
+            const std::size_t take = static_cast<std::size_t>(std::min<u64>(n, end - at));
+            if (e.kind == 1) {
+                std::memset(p, 0, take);
+            } else if (e.kind == 0) {
+                if (!nca.Read(s, e.phys + in, p, take)) {
+                    return false;
+                }
+            } else {
+                if (held != &e) {
+                    held = nullptr;
+                    if (end - e.virt > (64u << 20)) {
+                        return false;
+                    }
+                    packed.resize(e.kept);
+                    plain.resize(static_cast<std::size_t>(end - e.virt));
+                    if (!nca.Read(s, e.phys, packed.data(), packed.size()) || !Lz4(packed.data(), packed.size(), plain.data(), plain.size())) {
+                        return false;
+                    }
+                    held = &e;
+                }
+                std::memcpy(p, plain.data() + in, take);
+            }
+            p += take, at += take, n -= take;
+        }
+        return true;
+    }
+    u64 total{};
+
+private:
+    struct Entry {
+        u64 virt, phys;
+        u8 kind;
+        u32 kept;
+    };
+    Nca& nca;
+    const Section& s;
+    std::vector<Entry> entries;
+    const Entry* held{};
+    std::vector<u8> plain, packed;
+};
+
+/// A game card's game (or an NSP's, or a card's dump's) made into a NUP file as it is read: nothing unpacked beside it.
+void RunNspNup(std::string path, std::string update_path, std::string keys_path, std::string into, u64 want, NupPack pack) {
+    std::string error;
+    OpenedGame g;
+    NupMaking m;
+    std::unique_ptr<PackedSection> unpacked;
+    Stage("Reading the game's files...");
+    bool ok = OpenGame(path, update_path, keys_path, want, 0, g, error);
+    if (ok && g.romfs && (g.romfs->sparse || (g.program->under_section && g.program->under_section->sparse))) {
+        error = "sparse RomFS sections are not supported";
+        ok = false;
+    }
+    if (ok) {
+        NupLayer game;
+        const Facts facts = ControlFacts(g.nsp.control, g.program->program_id);
+        game.title = g.program->program_id;
+        Nca* program = g.program;
+        const Section* code = g.exefs;
+        std::vector<u8> npdm;
+        m.readers.push_back([program, code](u64 at, void* to, std::size_t n) { return program->Read(*code, at, static_cast<u8*>(to), n); });
+        for (const auto& [name, e] : g.modules) {
+            if (e.size) {
+                game.exefs[name] = {e.size, static_cast<u32>(m.from.size())};
+                m.from.push_back({"exefs/" + name, e.size, e.offset, 0, 0, true});
+            }
+            if (name == "main.npdm" && e.size < (1u << 20)) {
+                npdm.resize(static_cast<std::size_t>(e.size));
+                if (!program->Read(*code, e.offset, npdm.data(), npdm.size())) {
+                    npdm.clear();
+                }
+            }
+        }
+        if (npdm.size() > 0xC && std::memcmp(npdm.data(), "META", 4) == 0 && !(npdm[0xC] & 1)) {
+            error = "this is a 32-bit game, which can't start from a NUP file: dump it as an XCI file or unpacked";
+            ok = false;
+        }
+        ReadBytes read = [program, section = g.romfs](u64 at, void* to, std::size_t n) { return program->Read(*section, at, static_cast<u8*>(to), n); };
+        u64 whole = g.romfs ? g.romfs->data_size : 0;
+        if (ok && g.romfs && g.romfs->packed) {
+            unpacked = std::make_unique<PackedSection>(*program, *g.romfs);
+            ok = unpacked->Open(error);
+            whole = unpacked->total;
+            read = [p = unpacked.get()](u64 at, void* to, std::size_t n) { return p->ReadAt(at, to, n); };
+        }
+        ok = ok && (!g.romfs || ListRomfsImage(std::move(read), whole, "the game's RomFS", game.romfs, m, error));
+        PutFacts(game, npdm, facts.nacp, facts.icon, facts.version, facts.title, facts.publisher);
+        m.layers.push_back(std::move(game));
+    }
+    ok = ok && WriteNup(m, into, pack, error);
     Finished(ok, error);
 }
 
@@ -4012,11 +4431,20 @@ bool StartJoin(const std::vector<std::string>& folders, std::string& error) {
     return true;
 }
 
-bool StartMakeNup(const FolderSource& from, const std::string& into, std::string& error) {
+bool StartMakeNup(const FolderSource& from, const std::string& into, NupPack pack, std::string& error) {
     if (!Begin(error)) {
         return false;
     }
-    g_thread = std::thread{RunMakeNup, from, into};
+    g_thread = std::thread{RunMakeNup, from, into, pack};
+    return true;
+}
+
+bool StartNspNup(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
+                 NupPack pack, std::string& error) {
+    if (!Begin(error)) {
+        return false;
+    }
+    g_thread = std::thread{RunNspNup, nsp, update, keys, into, want, pack};
     return true;
 }
 

@@ -38,8 +38,28 @@ def hfs0(files):
     return b'HFS0' + struct.pack('<III', len(files), len(names), 0) + table + names + data
 
 
-def nca(content_type, title, body, romfs=False):
-    """One section, AES-CTR; its key in the key area (so no ticket is needed)."""
+def packed_image(image):
+    """A RomFS section kept compressed: blocks of 64 KiB as they are, all zeros, or LZ4 (of literals alone); then their table.
+    Returns the section's bytes and where the table is."""
+    body, entries = b'', b''
+    blocks = [image[at:at + 0x10000] for at in range(0, len(image), 0x10000)]
+    for k, block in enumerate(blocks):
+        if not any(block):
+            kind, kept = 1, b''
+        elif k % 2:
+            kind, kept = 0, block
+        else:
+            left = len(block) - 15
+            kind, kept = 3, (b'\xF0' + b'\xFF' * (left // 255) + bytes([left % 255]) + block if left >= 0 else bytes([len(block) << 4]) + block)
+        entries += struct.pack('<QQBBHI', k * 0x10000, len(body), kind, 0, 0, len(kept))
+        body += kept.ljust((len(kept) + 15) & ~15, b'\0')
+    table = struct.pack('<IIQ', 0, 1, len(image)).ljust(0x4000, b'\0')
+    table += (struct.pack('<IIQ', 0, len(blocks), len(image)) + entries).ljust(0x4000, b'\0')
+    return body + table, len(body), len(table)
+
+
+def nca(content_type, title, body, romfs=False, image=None, packed=False):
+    """One section, AES-CTR; its key in the key area (so no ticket is needed). image: a RomFS, in a section after it."""
     body = body.ljust((len(body) + 0x1FF) & ~0x1FF, b'\0')
     h = bytearray(0xC00)
     h[0x200:0x204] = b'NCA3'
@@ -55,6 +75,19 @@ def nca(content_type, title, body, romfs=False):
         struct.pack_into('<QQ', h, fh + 8 + 0x10 + 5 * 0x18, 0, len(body))
     else:
         struct.pack_into('<QQ', h, fh + 0x40, 0, len(body))
+    if image is not None:
+        size, fh = len(image), 0x600
+        if packed:
+            image, at, table = packed_image(image)
+            struct.pack_into('<QQ', h, fh + 0x178, at, table)
+            h[fh + 0x188:fh + 0x18C] = b'BKTR'
+        start = 0xC00 + len(body)
+        image = image.ljust((len(image) + 0x1FF) & ~0x1FF, b'\0')
+        struct.pack_into('<II', h, 0x250, start // 0x200, (start + len(image)) // 0x200)
+        h[fh + 2], h[fh + 3], h[fh + 4] = 0, 3, 3
+        h[fh + 8:fh + 12] = b'IVFC'
+        struct.pack_into('<QQ', h, fh + 8 + 0x10 + 5 * 0x18, 0, size)
+        body += image
     ctr = Cipher(algorithms.AES(AREA_KEY), modes.CTR(struct.pack('>QQ', 0, 0xC00 >> 4))).encryptor()
     out = b''
     for sector in range(6):
@@ -268,6 +301,13 @@ def main():
     g, u, a, b = ids(27)
     put('Collection/G.nsp', nsp(title(GAME, g, programs=((0, 0x100), (1, 0x2000), (3, 0x4000)))))
     put('Collection/U.nsp', nsp(title(UPDATE, u, 65536, programs=((0, 0x100), (1, 0x6000), (3, 0x1000)))))
+    # (not among the games: a game with files, as a game card has it, its RomFS as it is and compressed; preview/nsp_scan_test.cpp)
+    g, u, a, b = ids(29)
+    text = b''.join(b'line %d of a file\n' % (k * k % 977) for k in range(20000)) + b'\0' * 0x28000 + b'the end'
+    program = pfs0([('main', b'NSO0'.ljust(0x300, b'\1')), ('main.npdm', npdm(g))])
+    for name, packed in (('plain', False), ('packed', True)):
+        body = nca(0, g, program, image=romfs('text.txt', text), packed=packed)
+        put(f'direct/{name}.nsp', pfs0([(f'{29:032x}.nca', body)]), card)
     print(f'NSP card made in {card}')
 
 

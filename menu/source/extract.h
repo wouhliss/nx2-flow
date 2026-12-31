@@ -81,10 +81,18 @@ struct FolderSource {
     std::vector<std::pair<std::uint64_t, std::string>> addons;
     int levels{1}; // How many folders up from base, itself included, are the game's own (StartDeleteFolder: deleted when left empty).
 };
-/// One NUP file `into`, uncompressed: the game with its update's files over its own, and its add-on content; every file read back and
+/// How the files of a NUP file made here are kept. None: as they are, nothing to unpack as the game runs. Fast: LZ4 in blocks (the loader
+/// unpacks only what is read). Small: Zstandard, for files up to 16 MB (each unpacked whole when first read), LZ4 for the larger. A file that
+/// would shrink by less than a twentieth is kept as it is, and the program's modules always are.
+enum class NupPack { None, Fast, Small };
+/// One NUP file `into`: the game with its update's files over its own, and its add-on content; every file read back and
 /// checked before it is given its name. The folders are left as they are. On a card that takes no file so large, `into` is a folder
 /// of parts (00, 01...), which the menu and the game loader read as the one file.
-bool StartMakeNup(const FolderSource& from, const std::string& into, std::string& error);
+bool StartMakeNup(const FolderSource& from, const std::string& into, NupPack pack, std::string& error);
+/// The same of a game that is on the game card (kCard), or in an NSP or a card's dump: made as it is read, with no folder in between. Its
+/// add-on content isn't taken, and a 32-bit game is refused (the game loader can't run one from a NUP). `want`: as StartNsp's.
+bool StartNspNup(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
+                 NupPack pack, std::string& error);
 /// Those folders deleted, once `nup` is seen to hold every file of theirs (it can't be stopped).
 bool StartDeleteFolder(const FolderSource& from, const std::string& nup, std::string& error);
 

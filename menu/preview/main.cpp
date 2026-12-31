@@ -281,7 +281,11 @@ bool StartDeleteLoose(const std::vector<std::string>&, std::string& error) {
     error = "not on a PC";
     return false;
 }
-bool StartMakeNup(const FolderSource&, const std::string&, std::string& error) {
+bool StartMakeNup(const FolderSource&, const std::string&, NupPack, std::string& error) {
+    error = "not on a PC";
+    return false;
+}
+bool StartNspNup(const std::string&, const std::string&, const std::string&, const std::string&, std::uint64_t, NupPack, std::string& error) {
     error = "not on a PC";
     return false;
 }

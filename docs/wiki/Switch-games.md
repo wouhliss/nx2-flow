@@ -40,10 +40,16 @@ A game unpacked as thousands of loose files loads slowly: each file is found by 
 
 - **Start > Join loose files** puts them back into one `romfs.bin`.
 - **Start > Make a NUP file** puts the whole game into one NUP file in the games folder: its files (loose or in a `romfs.bin`), its
-  update's laid over them, and its DLC. Nothing is compressed, so it is about as large as the game's files and loads as a `romfs.bin`
-  does. Every file is read back and checked before the NUP gets its name. A DLC folder needs its title id or number in its name.
+  update's laid over them, and its DLC. It asks how to compress them: **None** (about as large as the game's files, loads as a
+  `romfs.bin` does), **LZ4** (smaller, quick to unpack) or **Zstandard** (the smallest, the slowest to load; files over 16 MB are in
+  LZ4). A file that would shrink by less than 5% is kept as it is, and many games' files are compressed already. Every file is read back and checked before the NUP gets its name. A DLC folder needs its title id or number in its name.
 
-Both need as much free space again until you delete the old files, which nx2-flow asks about afterward. A game that is to start through
+The other way, a NUP game's **Start > Unpack to romfs.bin** makes a folder with the game's program, one `romfs.bin` and its DLC.
+
+A game card can be saved straight into either: **Settings > Library > Back up a game card**, then **NUP file** or **romfs.bin** (with
+the console's keys on the card). These have the game without its DLC; the **XCI file** has the whole card.
+
+All of them need free space of their own until you delete the old files, which nx2-flow asks about afterward. A game that is to start through
 LayeredFS needs its folder: it isn't offered a NUP.
 
 **Compressed files** (`.nsz`, `.xcz`) can't be read: they are listed with the reason. Unpack them to NSP or XCI on a computer.
