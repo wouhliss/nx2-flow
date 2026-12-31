@@ -715,6 +715,8 @@ static u64 meta_program(const Meta *m) {  // (its program's size: 0 when it has 
 // game's for a game), or, 0, the game with the largest program. One whose metas can't be read, or that doesn't name its NCAs by
 // their ids, is taken as holding one title, as NSPs do.
 // program: of an update for a title of several programs (a collection's games, ids ...000, ...001 and on), the one to take: the game's own
+// (1 to 0x100: the program of that number, less one, of whichever title it is)
+int nx2_nsp_program = -1;  // (the program to start, by its number in its title; -1: the largest. program.c)
 static int nsp_open(NspFile *f, Opened *o, u64 want, u64 program) {
     memset(o, 0, sizeof *o);
     static PfsEntry list[LIST_MAX];
@@ -749,8 +751,9 @@ static int nsp_open(NspFile *f, Opened *o, u64 want, u64 program) {
         if (nca_open(&nca, f, list[k].at, list[k].size, (const u8 (*)[32])tickets, ntickets)) continue;
         // (the largest; but one of the program asked for before any other: another program's patch over these files is nonsense)
         if (nca.type == 0) {
+            const u64 one = program && program <= 0x100 ? (nca.title & ~0xFFFull) + program - 1 : program;
             const int better = !o->has_program                         ? 1
-                               : program && nca.title != o->program.title && (nca.title == program || o->program.title == program) ? nca.title == program
+                               : one && nca.title != o->program.title && (nca.title == one || o->program.title == one) ? nca.title == one
                                                                        : nca.size > o->program.size;
             if (better) o->program = nca, o->has_program = 1;
             programs++;
@@ -1282,8 +1285,12 @@ int nx2_nsp_build(const char *named, const char *keys_path, u8 **toc_out, u64 *t
         return -1;
     }
     nfiles_open = 1;
-    if (nsp_open(&files[0], &game, which, 0) || nsp_sections(&game)) {
+    if (nsp_open(&files[0], &game, which, nx2_nsp_program >= 0 ? (u64)nx2_nsp_program + 1 : 0) || nsp_sections(&game)) {
         nx2_log("[nsp] %s: no program that can be read in it\n", path);
+        return -1;
+    }
+    if (nx2_nsp_program >= 0 && (game.program.title & 0xFFF) != (u64)nx2_nsp_program) {
+        nx2_log("[nsp] %s: it has no program number %d\n", path, (s64)nx2_nsp_program);
         return -1;
     }
     if (game.has_meta && (game.title & 0xFFF) == 0x800) {
@@ -1294,7 +1301,8 @@ int nx2_nsp_build(const char *named, const char *keys_path, u8 **toc_out, u64 *t
     nx2_log("[nsp] the game %x, version %u: program NCA of %u MB, keygen %u%s\n", title, (u64)game.version, game.program.size >> 20,
             (u64)game.program.key_index + 1, game.has_romfs && game.romfs.packed ? ", its files kept compressed" : "");
     if (game.programs > 1)
-        nx2_log("[nsp] it has %u programs, and one is started: %x, the largest\n", (u64)game.programs, game.program.title);
+        nx2_log("[nsp] it has %u programs, and one is started: %x, %s\n", (u64)game.programs, game.program.title,
+                nx2_nsp_program >= 0 ? "the one asked for" : "the largest");
     char upath[1024];
     static Opened u;
     beside_listed(path, title);
@@ -1302,6 +1310,8 @@ int nx2_nsp_build(const char *named, const char *keys_path, u8 **toc_out, u64 *t
         if (file_open(&files[1], upath) || nsp_open(&files[1], &update, (title & ~0xFFFull) | 0x800, game.program.title) || nsp_sections(&update) || !update.has_exefs || !update.has_romfs ||
             (update.romfs.patch && !game.has_romfs) || (!update.romfs.patch && !game.sparse_program)) {
             nx2_log("[nsp] the update %s couldn't be read: the game is opened without it\n", upath);
+        } else if (nx2_nsp_program >= 0 && update.program.title != game.program.title) {
+            nx2_log("[nsp] the update %s has nothing for this program: it is opened without it\n", upath);
         } else {
             nfiles_open = 2, with_update = 1;
             nx2_log("[nsp] its update: %s, version %u\n", upath, (u64)update.version);

@@ -220,7 +220,14 @@ argv[1]   the NUP file, as a path of the card: sdmc:/nx2-flow/games/Some Game.nu
 argv[2..] menu=sdmc:/switch/nx2-flow/nx2-flow.nro      (optional: what to start again when the game is closed)
           room=<MB>                                    (optional: game.cfg's "room", which the loader must know before it can read files)
           by=<menu name and version>                   (optional: for the log)
+          program=<number>                             (optional, an NSP or an XCI: which program of a collection; the largest when absent)
+          param=<hexadecimal>                          (optional, with program=: its launch parameter)
+          compat=<graphics>,<movie>,<audio>,<misc>     (optional: the console's own settings for the game, added to the defaults)
 ```
+
+A collection's menu that asks the console for another program of its title (`nn::oe::ExecuteProgram`) has it written to
+`/nx2-flow/next-program.txt` (the file, the number, the time, the parameter, a line each), and the title is started again. nx2-flow
+reads that file as it opens, deletes it, and starts that program when it was written less than ten minutes before.
 
 `argv[1]` may also be an NSP or an XCI of a Switch game (`.nsp`, `.xci`, whole or in parts), or an unpacked folder (`exefs/` and
 `romfs.bin`). Of an XCI with several games in it, the one meant is named after the path: `Some Card.xci#<its title id, 16

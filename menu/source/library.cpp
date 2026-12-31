@@ -1787,6 +1787,8 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
                 // (a prepared game's NSP is the one its files are read from: shown as the folder, never offered for deleting)
                 if (!folder.prepared) {
                     folder.dups.push_back(other);
+                } else {
+                    folder.sources.push_back(other);
                 }
                 other.title_id = ~0ull; // (taken: dropped below)
             }

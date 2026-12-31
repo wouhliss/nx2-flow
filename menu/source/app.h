@@ -27,7 +27,7 @@
 
 namespace Flow {
 
-inline constexpr const char* kVersion = "0.9.3-beta.14";
+inline constexpr const char* kVersion = "0.9.3-beta.15";
 
 /// What was pressed since the last frame (a direction held repeats: the caller sees to it).
 struct Input {
@@ -337,6 +337,14 @@ private:
     bool TakeLayeredSave(const Game& game, const std::string& slot, const LayeredSave& from, std::string& error);
     /// Asks what has to be asked before a start with the game loader. True: a question is on screen, and its answer starts the game.
     bool AskBeforeLoader(const Game& game);
+    // (a collection's programs: what its own menu asked for as the title was started again, read once as this menu opens; -1: nothing)
+    void ReadNextProgram();
+    Request StartProgram(const Game& game, int index);
+    Request NextProgram();
+    int next_program{-1};
+    std::string next_program_file;
+    std::vector<std::uint8_t> program_param; // (its launch parameter)
+    bool largest_program{};                  // (Galaxy asked for: whatever the game's options say)
     std::string host_answered, saves_answered; // (the game each question was answered for)
     std::vector<LayeredSave> layered_saves;    // (the selected game's, when it starts with the game loader: read with its slots)
     LayeredSave taking;                        // (the one a question is about)

@@ -64,9 +64,14 @@ typedef struct {
     int ovl_limit;          //   the frame rate limit: 0 the game's own, 1 unlocked, 30, 60
     int ovl_boost;          //   the CPU boost always on
     const char *ovl_keys;   //   the buttons that open its menu (menu.cfg's overlay_keys), or NULL: its defaults
+    const unsigned char *param;  // one of a collection's games, started from its menu: the launch parameter given there (`param_size`
+    unsigned param_size;    // bytes; 0: none)
     long long version;      // the version of the update the game is started with (its meta's number); -1: not known
     int console_mode;       // a 32-bit game: the console mode it is told by its 32-bit module (0 the console's, 1 handheld, 2 docked)
 } LfsGame;
+
+/// The console's own settings for a Switch 1 game (compat_info.h): four words, for its code for Switch games. 1: there are some.
+int lfs_compat_words(uint64_t title, long long version, uint64_t out[4]);
 
 /// What a start would do, told before it: the title it would run in place of and how its save compares. Nothing is moved.
 typedef struct {

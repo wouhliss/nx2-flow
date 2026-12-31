@@ -1189,18 +1189,14 @@ static int paths_in(const char *at, int image, int loose) {
 
 // The console's own settings for a 32-bit game in place of another title (compat_info.h), read from its system data; the 32-bit
 // module adds them to the title's as the game starts. 1 when there are some; what was found is said in the log, once a start
-static u64 compat_words[4];
-static int compat_words_said;  // (0: to be read again, at each start)
-static int compat_words_read(void) {
+int lfs_compat_words(uint64_t title, long long version, uint64_t out[4]) {
+    memset(out, 0, 4 * sizeof *out);
 #ifndef NX2FLOW_SWITCH1
-    if (compat_words_said) return compat_words_said == 2;
-    compat_words_said = 1;
-    memset(compat_words, 0, sizeof compat_words);
     FsStorage st;
     s64 size = 0;
     Result rc = fsOpenDataStorageByDataId(&st, COMPAT_INFO_DATA, NcmStorageId_BuiltInSystem);
     if (R_FAILED(rc)) {
-        say("the console's settings for Switch 1 games can't be opened (%x): the game runs with the title's\n", rc);
+        say("the console's settings for Switch 1 games can't be opened (%x): the game runs without its own\n", rc);
         return 0;
     }
     rc = fsStorageGetSize(&st, &size);
@@ -1208,26 +1204,33 @@ static int compat_words_read(void) {
     if (d) rc = fsStorageRead(&st, 0, d, (u64)size);
     fsStorageClose(&st);
     size_t n = 0;
+    int some = 0;
     const char *json = d && R_SUCCEEDED(rc) ? compat_info_file(d, (size_t)size, &n) : NULL;
-    if (!json) say("the console's settings for Switch 1 games can't be read (%x, %lld bytes): the game runs with the title's\n", rc, (long long)size);
+    if (!json) say("the console's settings for Switch 1 games can't be read (%x, %lld bytes): the game runs without its own\n", rc, (long long)size);
     else {
         const char *why;
-        const CompatWords w = compat_info_find(json, n, G->title, G->title & ~0xFFull, G->version, &why);
-        if (why) say("the console's settings for Switch 1 games: %s: the game runs with the title's\n", why);
-        else if (!w.found) say("the console has no settings of its own for this game (version %lld)\n", G->version);
+        const CompatWords w = compat_info_find(json, n, title, title & ~0xFFull, version, &why);
+        if (why) say("the console's settings for Switch 1 games: %s: the game runs without its own\n", why);
+        else if (!w.found) say("the console has no settings of its own for this game (version %lld)\n", version);
         else {
-            memcpy(compat_words, w.words, sizeof compat_words);
-            if (w.words[0] | w.words[1] | w.words[2] | w.words[3]) compat_words_said = 2;
+            for (int k = 0; k < 4; k++) out[k] = w.words[k], some |= w.words[k] != 0;
             say("the console's settings for this game (%016llx, version %lld, up to %lld): graphics %llx, movie %llx, audio %llx, other %llx%s\n",
-                (unsigned long long)w.id, G->version, (long long)w.limit, (unsigned long long)w.words[0], (unsigned long long)w.words[1],
-                (unsigned long long)w.words[2], (unsigned long long)w.words[3], compat_words_said == 2 ? ": given to it by its 32-bit module" : ": none");
+                (unsigned long long)w.id, version, (long long)w.limit, (unsigned long long)w.words[0], (unsigned long long)w.words[1],
+                (unsigned long long)w.words[2], (unsigned long long)w.words[3], some ? "" : ": none");
         }
     }
     free(d);
-    return compat_words_said == 2;
+    return some;
 #else
+    (void)title, (void)version;
     return 0;
 #endif
+}
+static uint64_t compat_words[4];
+static int compat_words_said;  // (0: to be read again, at each start; 2: there are some)
+static int compat_words_read(void) {
+    if (!compat_words_said) compat_words_said = lfs_compat_words(G->title, G->version, compat_words) ? 2 : 1;
+    return compat_words_said == 2;
 }
 
 // The 32-bit module built into the menu (loader/rom32, menu/source/rom32_nso.S), with the folder of the game's saves on the card
@@ -1257,6 +1260,8 @@ static const unsigned char *rom32_image(const char *saves, size_t *size) {
         if (memcmp(m + k, stars_mark, 16)) continue;
         const u32 on = (G->title & ~0xFull) == 0x010049900F546000ull;
         memcpy(m + k + 16, &on, 4);
+        if (on && G->param && G->param_size == 16 && k + 16 + 8 + 16 <= *size)
+            memcpy(m + k + 20, &G->param_size, 4), memcpy(m + k + 24, G->param, 16);
         break;
     }
     // (the console's settings for the game, which the title's process hasn't)

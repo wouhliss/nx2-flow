@@ -73,6 +73,12 @@ static void collection_is(const char *card, u64 title, u64 program) {
     snprintf(path, sizeof path, "%s/nx2-flow/games/Collection/U.nsp", card);
     check(!file_open(&files[1], path) && !nsp_open(&files[1], &u, title | 0x800, o.program.title) && u.program.title == program, "its update's same program", "Collection");
     check(!nsp_open(&files[1], &u, title | 0x800, title | 7) && u.program.title == (title | 1), "the largest, with none of that number", "Collection");
+    // (one chosen by its number, as program= has it: 0, 1 and 3 are there, and 2 isn't)
+    for (u64 n = 0; n < 4; n++) {
+        const int there = n != 2;
+        check(!nsp_open(&files[0], &o, 0, n + 1) && (o.program.title == (title | n)) == there, "its program of that number", "Collection");
+        if (there) check(!nsp_open(&files[1], &u, title | 0x800, o.program.title) && u.program.title == o.program.title, "the update's of that number", "Collection");
+    }
 }
 int main(int argc, char **argv) {
     if (argc != 2) return 1;

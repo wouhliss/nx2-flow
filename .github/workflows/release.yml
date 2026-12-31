@@ -164,6 +164,10 @@ jobs:
               particular Switch 1 games, and not only that title's. SeedSwap found that Super Mario Galaxy (3D All-Stars) closes
               without them. Not tried with nx2-flow on a console yet: `/nx2-flow/rom32-log.txt` says whether they were given.
             - A game's `layered-log.txt` always names the services that the donor doesn't allow it, also after **Start anyway**.
+            - Super Mario 3D All-Stars can be started from its own menu, or at Super Mario 64 or Super Mario Sunshine: **Start > Collection**
+              in its options (it stays Super Mario Galaxy otherwise). It needs the collection's NSP on the card. After choosing a game
+              in the collection's menu, hold **R** while the title starts again and open nx2-flow: it goes on to that game by itself.
+              Not tried on a console yet, and Super Mario 64 may need what a donor doesn't allow.
             - The game's log says how long the start took, up to the first picture.
             - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in
               `/nx2-flow/cache/icons.txt`: send that file with a report.

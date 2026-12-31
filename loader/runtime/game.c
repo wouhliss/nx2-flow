@@ -72,6 +72,7 @@ static char module_names[MODULES][12];
 int nx2_compat;
 // CompatibilityParameter control bitmasks handed to compat1's nnosInitialize (defaults set in game.c; game.cfg compat_* overrides them).
 u64 nx2_compat_graphics, nx2_compat_movie, nx2_compat_audio, nx2_compat_misc;
+u64 nx2_compat_console[4];  // (the console's own settings for the game, when the menu gives them: added to these)
 u8 *nx2_fps_storage;  // (game.cfg's fps=on: the counter's memory, nvnwatch.c)
 // The compat code's own block of memory: nnCompatThin's start sets the heap to 3072 MB and takes all of it as one block, over which
 // nnCompat keeps its allocator (pools of an eighth and a half of it). On the console a Switch title's process has 6869 MB: that
@@ -2370,7 +2371,8 @@ int nx2_game_open(const char *path) {
         if (compat_game_mb < 1024 || compat_game_mb > 16384) compat_game_mb = 3285;  // (the Switch's, as nnCompatThin tells it)
         // GetMovieControlData() bit 13 restores Switch 1's video-frame-count=4 in compat2's movie::Decoder (default 8).
         // Faster Switch 2 decoding otherwise fills 8 uncopied output slots, stalling players that only drain when queued <= 7 (1 + 8 = 9).
-        nx2_compat_movie = 1ull << 13;
+        nx2_compat_movie = 1ull << 13 | nx2_compat_console[1];
+        nx2_compat_graphics |= nx2_compat_console[0], nx2_compat_audio |= nx2_compat_console[2], nx2_compat_misc |= nx2_compat_console[3];
         char flag[24];
         setting("compat_graphics", flag, sizeof flag);
         if (flag[0]) nx2_compat_graphics = (u64)strtoull(flag, NULL, 0);

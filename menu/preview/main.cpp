@@ -106,6 +106,9 @@ bool ClearLayeredStuck(std::string& said) {
     said = "Deleted 2 things from the title's place, and the record of that session is cleared.";
     return true;
 }
+bool CompatWordsOf(std::uint64_t, long long, std::uint64_t (&)[4]) {
+    return false;
+}
 int StartLayered(const LayeredStart&, std::string& message) {
     message = "Not on a PC.";
     return -1;
