@@ -1155,7 +1155,10 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     u32 rc = forced ? 0 : svcSendSyncRequest(h);
     if (program_restart) {
         const u8 *o = rc ? NULL : payload(m, "SFCO");
-        nx2_log("[applet] ... answered: %x, %x\n", (u64)rc, (u64)(o ? rd32(o + 8) : 0));
+        const u32 result = o ? rd32(o + 8) : 0;
+        nx2_log("[applet] ... answered: %x, %x%s\n", (u64)rc, (u64)result, rc || result ? " (REFUSED: nx2-flow is to be opened by hand)" : ": the system ends the title now");
+        void nx2_exit_awaited(void);
+        if (!rc && !result) nx2_exit_awaited();
         nx2_exit();
     }
 #if defined(__SWITCH2__) && defined(NX2_LOADER)

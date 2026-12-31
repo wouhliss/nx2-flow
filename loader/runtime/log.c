@@ -339,6 +339,16 @@ void nx2_log_end(void) {
     remove(NX2_F("running"));
 }
 
+// (once the system has been asked to end this title and start it again: it ends the program itself, as it does a game that asks,
+// whose SDK waits for that. A program that ends on its own meanwhile is a crash to the system, an error on the screen: a report,
+// 2026-12-31. Only when nothing has come of it for 15 s is it ended here.)
+void nx2_exit_awaited(void) {
+    quit = 1;
+    for (int k = 0; k < 750; k++) svcSleepThread(20000000);
+    svcExitProcess();
+    for (;;) {
+    }
+}
 // (callable from a thread of the game's: only system calls here)
 void nx2_exit(void) {
     quit = 1;

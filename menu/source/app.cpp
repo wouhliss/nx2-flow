@@ -3453,6 +3453,16 @@ Request App::NextProgram() {
             if (!file || OnCard(file->path) != next_program_file) {
                 continue;
             }
+            if (index == 1) {
+                // (the console refuses it the JIT service, which its emulator can't do without: it ended at its start, each time)
+                program_param.clear();
+                PutQuestion(Ask::Told, "Super Mario 64 cannot run yet",
+                            "It creates code as it runs, through a console service (JIT) that is only given to the game itself, not to a game "
+                            "started in another title's place. The collection's other games do not need it. To try it anyway, choose it in "
+                            "the game's options: Start > Collection.",
+                            "OK", "Back", true);
+                return {};
+            }
             Notice(std::string{"Starting "} + kPrograms[index]);
             Request request;
             if (index == 3) {
@@ -5941,7 +5951,8 @@ std::vector<App::Row> App::SheetRows() {
             {"Collection", program < 0 ? kPrograms[3] : kPrograms[program],
              "What to start. The collection's own menu, Super Mario 64 and Super Mario Sunshine run with the game loader; Super Mario "
              "Galaxy, a 32-bit game, in place of an installed title. AFTER CHOOSING A GAME IN THE COLLECTION'S MENU, HOLD R while the "
-             "title starts again and open nx2-flow: it goes on to that game by itself. New, and not all known to work yet.",
+             "title starts again and open nx2-flow: it goes on to that game by itself. Super Mario 64 is not expected to run: it needs a console service (JIT) that is only given to the "
+             "game itself.",
              true});
     }
     std::string start = game->Remote() || program >= 0 ? "Game loader"
