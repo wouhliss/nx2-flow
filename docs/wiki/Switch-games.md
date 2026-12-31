@@ -36,6 +36,16 @@ Its unpacked DLC can be beside it too, as `Game/dlc/<the DLC's title id>/romfs/`
 `Game/dlc/1/`, works too; files right in `Game/dlc/romfs/` are taken for the first DLC.
 Loose files are read from the SD card only, not from a USB drive or a PC.
 
+A game unpacked as thousands of loose files loads slowly: each file is found by its name on the card. In the game's options:
+
+- **Start > Join loose files** puts them back into one `romfs.bin`.
+- **Start > Make a NUP file** puts the whole game into one NUP file in the games folder: its files (loose or in a `romfs.bin`), its
+  update's laid over them, and its DLC. Nothing is compressed, so it is about as large as the game's files and loads as a `romfs.bin`
+  does. Every file is read back and checked before the NUP gets its name. A DLC folder needs its title id or number in its name.
+
+Both need as much free space again until you delete the old files, which nx2-flow asks about afterward. A game that is to start through
+LayeredFS needs its folder: it isn't offered a NUP.
+
 **Compressed files** (`.nsz`, `.xcz`) can't be read: they are listed with the reason. Unpack them to NSP or XCI on a computer.
 
 **Names don't matter** when `/switch/prod.keys` is there: what each NSP or XCI file is (a game, an update, DLC, and its version) is read

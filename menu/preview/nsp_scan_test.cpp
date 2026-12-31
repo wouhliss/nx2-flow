@@ -226,9 +226,136 @@ int main(int argc, char** argv) {
         Extract::SetRomfsAlwaysInParts(true);
         Check(Extract::StartJoin({at}, error) && wait().empty() && fs::exists(at + "/romfs.bin/00"), "joined, in parts");
         Extract::SetRomfsAlwaysInParts(false);
-        Check(Extract::StartDeleteLoose({at}, error) && wait().empty() && !fs::exists(at + "/romfs") && fs::exists(at + "/control/control.nacp"),
+        Check(Extract::StartDeleteLoose({at}, error), "the loose files are deleted: " + error);
+        while (!Extract::Look().finished) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        // (300 of the game's and the .listing; the control data was moved out first)
+        Check(Extract::Look().total == 301 && Extract::Look().done == 301, std::to_string(Extract::Look().done) + " files are counted as they are deleted");
+        Check(wait().empty() && !fs::exists(at + "/romfs") && fs::exists(at + "/control/control.nacp"),
               "the loose files are deleted, the control data kept");
         fs::remove_all(at);
+    }
+    // An unpacked game, its update and its add-on content made into one NUP file: read as the library and the unpacker read one, and
+    // (tools/nup_compress_lz4b.py --verify-only, on the file this leaves) by another program's reader and sums
+    {
+        namespace fs = std::filesystem;
+        const std::string games_at = "/nup games", home = games_at + "/Made Game_v1.2.0";
+        const std::string at = Flow::OnCard(home), into = Flow::OnCard(games_at + "/Made Game.nup");
+        const auto wait = [&] {
+            while (!Extract::Look().finished) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const std::string said = Extract::Look().error;
+            Extract::Clear();
+            return said;
+        };
+        const auto put = [](const std::string& path, const std::string& data) {
+            fs::create_directories(fs::path{path}.parent_path());
+            std::ofstream{path, std::ios::binary} << data;
+        };
+        const auto get = [](const std::string& path) {
+            std::ifstream in{path, std::ios::binary};
+            return std::string{std::istreambuf_iterator<char>{in}, {}};
+        };
+        std::string npdm(0x400, '\0'); // (META, and an ACI0 with the title id)
+        npdm.replace(0, 4, "META");
+        npdm[0x0C] = 1, npdm[0x71] = 1; // (64-bit; the ACI0 at 0x100)
+        npdm.replace(0x100, 4, "ACI0");
+        const std::uint64_t title = 0x01000000001c0000ull;
+        std::memcpy(npdm.data() + 0x110, &title, 8);
+        for (const bool image : {false, true}) { // (from loose files, then the same from a romfs.bin)
+            fs::remove_all(Flow::OnCard(games_at));
+            std::map<std::string, std::string> want; // (romfs of the game, the update's laid over it)
+            put(at + "/base/exefs/main", "old program");
+            put(at + "/base/exefs/main.npdm", npdm);
+            put(at + "/base/exefs/subsdk0", "gone in the update");
+            for (int k = 0; k < 200; ++k) {
+                const std::string name = (k % 4 ? k % 4 == 1 ? "a/" : "a/b c/" : "") + std::string{"f"} + std::to_string(k) + ".bin";
+                want[name] = std::string(static_cast<std::size_t>(k == 9 ? 9 << 20 : k * 53 % 6000), static_cast<char>(k + 1));
+                put(at + "/base/romfs/" + name, want[name]);
+            }
+            put(at + "/base/romfs/a/.listing", "not the game's");
+            put(at + "/updates/131072/exefs/main", "new program");
+            put(at + "/updates/131072/exefs/sdk", "sdk");
+            put(at + "/updates/131072/exefs/main.stub", "not the game's");
+            for (const char* name : {"f0.bin", "a/f5.bin", "a/new/n.bin"}) {
+                put(at + "/updates/131072/romfs/" + name, want[name] = std::string{"updated "} + name);
+            }
+            put(at + "/dlc/01000000001c1003/romfs/d.bin", "add-on 3");
+            put(at + "/dlc/7/romfs/x/e.bin", "add-on 7");
+            std::string error;
+            if (image) {
+                Check(Extract::StartJoin({at + "/base", at + "/updates/131072", at + "/dlc/7"}, error) && wait().empty(), "joined first");
+                Check(Extract::StartDeleteLoose({at + "/base", at + "/updates/131072", at + "/dlc/7"}, error) && wait().empty(), "and no loose files left");
+            }
+            const std::string kind = image ? " (romfs.bin)" : " (loose files)";
+            std::vector<Flow::Game> found = Flow::ScanGames(games_at);
+            Check(found.size() == 1 && found[0].form == Flow::Game::Form::Folder && !found[0].update_folder.empty() && found[0].title_id == title,
+                  "the unpacked game is listed" + kind + [&] { std::string l; for (const auto& g : found) l += "\n   " + g.path + " " + g.id + " " + g.update_folder + " " + g.error; return l; }());
+            if (found.size() != 1) {
+                break;
+            }
+            Extract::FolderSource from;
+            from.title_id = title;
+            from.title = "Made Game";
+            from.publisher = "Nobody";
+            from.version = "1.2.0";
+            from.base = at + "/base";
+            from.update = at + "/updates/131072";
+            Check(Flow::FolderAddons(found[0], from.addons) && from.addons.size() == 2, "its add-on content is found" + kind);
+            for (auto& addon : from.addons) {
+                addon.second = Flow::OnCard(addon.second);
+            }
+            from.levels = Flow::FolderLevels(found[0], games_at);
+            Check(from.levels == 2, "two folders are the game's own" + kind);
+            Extract::SetRomfsAlwaysInParts(image);
+            Check(Extract::StartMakeNup(from, into, error), "a NUP is made: " + error + kind);
+            error = wait();
+            Extract::SetRomfsAlwaysInParts(false);
+            Check(error.empty() && fs::is_directory(into) == image, "a NUP is made: " + error + kind);
+            Check(!fs::exists(Flow::OnCard(games_at + "/.Made Game.nup.making")), "nothing unfinished is left" + kind);
+            found = Flow::ScanGames(games_at);
+            Check(found.size() == 1 && found[0].dups.size() == 1 && found[0].dups[0].form == Flow::Game::Form::Nup &&
+                      found[0].dups[0].title == "Made Game" && found[0].dups[0].version == "1.2.0" && found[0].dups[0].note.find("2 DLC") == 0,
+                  "the library lists it with its folder" + kind);
+            // unpacked again: byte for byte
+            const std::vector<Nup::Part> parts = Nup::PartsOf(image ? into + "/00" : into);
+            const std::string back = Flow::OnCard("/nup back");
+            fs::remove_all(back);
+            Check(Extract::StartNup(parts, back, error), "it is unpacked: " + error + kind);
+            error = wait();
+            Check(error.empty(), "it is unpacked: " + error + kind);
+            Check(get(back + "/exefs/main") == "new program" && get(back + "/exefs/sdk") == "sdk" && get(back + "/exefs/main.npdm") == npdm &&
+                      !fs::exists(back + "/exefs/subsdk0"), "its program is the update's" + kind);
+            const std::string rom = get(back + "/romfs.bin");
+            int same = 0;
+            for (const auto& [name, data] : want) {
+                same += data.empty() || rom.find(data) != std::string::npos;
+            }
+            Check(same == static_cast<int>(want.size()) && rom.find(".listing") == std::string::npos, std::to_string(same) + " files are the game's" + kind);
+            fs::remove_all(back);
+            if (!image) {
+                fs::copy_file(into, Flow::OnCard("/made.nup"), fs::copy_options::overwrite_existing);
+            }
+            // the folder deleted: not while a file of it isn't in the NUP; then what is the game's, and nothing else
+            put(at + "/base/exefs/subsdk1", "one more");
+            put(at + "/updates/131072/exefs/subsdk1", "one more");
+            Check(Extract::StartDeleteFolder(from, parts[0].path, error) && !wait().empty() && fs::exists(at + "/base/exefs/main") &&
+                      fs::exists(at + "/dlc/7"), "a folder the NUP doesn't have all of is left" + kind);
+            fs::remove(at + "/updates/131072/exefs/subsdk1");
+            if (image) {
+                put(at + "/notes.txt", "the user's");
+            }
+            Check(Extract::StartDeleteFolder(from, parts[0].path, error), "the folder is deleted" + kind);
+            error = wait();
+            Check(error.empty() && fs::exists(at) == image && !fs::exists(at + "/base") && !fs::exists(at + "/updates") && !fs::exists(at + "/dlc"),
+                  "the folder is deleted: " + error + kind);
+            fs::remove(at + "/notes.txt");
+            found = Flow::ScanGames(games_at);
+            Check(found.size() == 1 && found[0].form == Flow::Game::Form::Nup, "the NUP is the game now" + kind);
+        }
+        fs::remove_all(Flow::OnCard(games_at));
     }
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;

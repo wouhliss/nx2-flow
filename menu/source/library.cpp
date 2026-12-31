@@ -1277,6 +1277,77 @@ bool WriteBeside(const Game& game) {
     return std::fclose(f) == 0 && ok;
 }
 
+bool FolderAddons(const Game& game, std::vector<std::pair<std::uint64_t, std::string>>& out) {
+    const std::uint64_t base = (game.title_id & ~0xFFFull) + 0x1000;
+    bool all = true;
+    const auto look = [&](const std::string& at, bool beside) {
+        std::vector<std::string> files;
+        std::size_t had = out.size();
+        const auto add = [&](std::uint64_t id, const std::string& path) {
+            if (std::none_of(out.begin(), out.end(), [&](const auto& a) { return a.first == id; })) { // (the first of two, as the loader has it)
+                out.emplace_back(id, path);
+            }
+        };
+        for (const std::string& name : ListFolders(at, &files)) {
+            if (!HasRomfs(at + "/" + name)) {
+                continue;
+            }
+            const bool number = beside && name.size() <= 4 && name.find_first_not_of("0123456789") == std::string::npos;
+            const std::uint64_t id = number ? base + static_cast<std::uint64_t>(std::atoi(name.c_str())) : IdInName(name);
+            if ((id & 0xFFF) && !((id ^ base) & 0x00FFFFFFFFFFF000ull)) {
+                add(id, at + "/" + name);
+            } else {
+                all = false;
+            }
+        }
+        for (const std::string& name : files) { // ("0001.romfs")
+            if (!beside && name.size() == 10 && name.compare(4, 6, ".romfs") == 0 && name.find_first_not_of("0123456789") == 4 && std::atoi(name.c_str()) > 0) {
+                add(base + static_cast<std::uint64_t>(std::atoi(name.c_str())), at + "/" + name);
+            }
+        }
+        if (beside && out.size() == had && HasRomfs(at)) {
+            add(base + 1, at);
+        }
+    };
+    if (IsFolder(game.path + "/aoc")) {
+        look(game.path + "/aoc", false);
+    }
+    if (!game.addon_folder.empty()) {
+        look(game.addon_folder, true);
+    }
+    return all;
+}
+
+void FolderControl(const Game& game, std::vector<unsigned char>& nacp, std::vector<unsigned char>& icon) {
+    for (const std::string& folder : {game.update_folder, game.path}) {
+        if (folder.empty()) {
+            continue;
+        }
+        if (nacp.empty()) {
+            nacp = FolderNacp(folder);
+        }
+        if (icon.empty()) {
+            if (const std::string at = FolderIconFile(folder); !at.empty()) {
+                icon = ReadSmall(OnCard(at), 1 << 20);
+            }
+            if (icon.size() < 4 || icon[0] != 0xFF || icon[1] != 0xD8) {
+                icon.clear();
+            }
+        }
+    }
+    if (icon.empty() && !game.id.empty()) {
+        icon = ReadSmall(OnCard(std::string{kCache} + "/" + game.id + ".jpg"), 1 << 20);
+    }
+}
+
+int FolderLevels(const Game& game, const std::string& games_folder) {
+    int levels = 1;
+    for (std::string at = game.path.substr(0, game.path.rfind('/')); at.size() > games_folder.size() && at.rfind(games_folder + "/", 0) == 0; ++levels) {
+        at.resize(at.rfind('/'));
+    }
+    return game.path.rfind(games_folder + "/", 0) == 0 ? std::min(levels, 3) : 1;
+}
+
 std::vector<std::string> LooseFolders(const Game& game, bool unjoined, bool addons) {
     std::vector<std::string> out;
     if (game.form != Game::Form::Folder || game.OnUsb() || game.prepared) {

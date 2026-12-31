@@ -3051,25 +3051,9 @@ struct LooseFile {
     u64 size;
 };
 
-/// Every file under `at`, by its path from there. False, with `error`, when a folder can't be read to its end.
-bool ListLoose(const std::string& at, const std::string& prefix, std::map<std::string, std::pair<u64, u32>>& files,
-               std::vector<LooseFile>& from, std::string& error, int depth = 0) {
-    if (g_cancel) {
-        return false;
-    }
-    if (depth > 24) {
-        error = at + ": too many folders in one another";
-        return false;
-    }
-    std::vector<std::string> subs;
-    const auto take = [&](const char* name, bool folder, u64 size) {
-        if (folder) {
-            subs.emplace_back(name);
-        } else if (!loose_name_foreign(name)) {
-            files[prefix + name] = {size, static_cast<u32>(from.size())};
-            from.push_back({at + "/" + name, size});
-        }
-    };
+/// What is in a folder: take(name, whether it is a folder, its size) for each.
+template <class T>
+bool ListFolder(const std::string& at, T&& take, std::string& error) {
 #ifdef __SWITCH__
     // (the card's own listing, which has each file's size: asked by stat, each would be one more look-up by name)
     FsFileSystem* fs = nullptr;
@@ -3116,6 +3100,107 @@ bool ListLoose(const std::string& at, const std::string& prefix, std::map<std::s
     }
     closedir(d);
 #endif
+    return true;
+}
+
+/// Files and whole folders deleted, counted as they go (Progress in files, not bytes). A folder's own files go in one request to the
+/// system, its folders before it: one request for everything would say nothing until its end, and one for each file would look each up
+/// by its name.
+class Deleting {
+public:
+    bool Add(const std::string& path, std::string& error, int depth = 0) {
+        struct stat st;
+        if (depth == 0 && stat(path.c_str(), &st) != 0) {
+            return true; // (not there)
+        }
+        if (depth == 0 && !S_ISDIR(st.st_mode)) {
+            what.push_back({path, 1, false});
+            total += 1;
+            return true;
+        }
+        if (depth > 64) {
+            error = path + ": too many folders in one another";
+            return false;
+        }
+        const std::size_t mine = what.size();
+        what.push_back({path, 0, true});
+        std::vector<std::string> subs;
+        u64 files = 0;
+        if (!ListFolder(path, [&](const char* name, bool folder, u64) {
+                if (folder) {
+                    subs.emplace_back(name);
+                } else {
+                    ++files;
+                }
+            }, error)) {
+            return false;
+        }
+        what[mine].files = files;
+        total += files;
+        for (const std::string& sub : subs) {
+            if (!Add(path + "/" + sub, error, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    bool Run(std::string& error) {
+        g_done = 0;
+        {
+            std::lock_guard lock{g_mutex};
+            g_progress.total = total;
+        }
+        bool ok = true;
+        for (std::size_t k = what.size(); k-- > 0;) { // (each folder was added before those in it)
+            const One& one = what[k];
+#ifdef __SWITCH__
+            const bool gone = one.folder ? R_SUCCEEDED(fsdevDeleteDirectoryRecursively(one.path.c_str())) : std::remove(one.path.c_str()) == 0;
+#else
+            struct stat st;
+            RemoveTree(one.path);
+            const bool gone = stat(one.path.c_str(), &st) != 0;
+#endif
+            if (!gone && ok) {
+                error = "could not delete all of " + one.path;
+                ok = false;
+            }
+            g_done += one.files;
+        }
+        return ok;
+    }
+
+private:
+    struct One {
+        std::string path;
+        u64 files;
+        bool folder;
+    };
+    std::vector<One> what;
+    u64 total{};
+};
+
+/// Every file under `at`, by its path from there. False, with `error`, when a folder can't be read to its end.
+bool ListLoose(const std::string& at, const std::string& prefix, std::map<std::string, std::pair<u64, u32>>& files,
+               std::vector<LooseFile>& from, std::string& error, int depth = 0) {
+    if (g_cancel) {
+        return false;
+    }
+    if (depth > 24) {
+        error = at + ": too many folders in one another";
+        return false;
+    }
+    std::vector<std::string> subs;
+    const auto take = [&](const char* name, bool folder, u64 size) {
+        if (folder) {
+            subs.emplace_back(name);
+        } else if (!loose_name_foreign(name)) {
+            files[prefix + name] = {size, static_cast<u32>(from.size())};
+            from.push_back({at + "/" + name, size});
+        }
+    };
+    if (!ListFolder(at, take, error)) {
+        return false;
+    }
     for (const std::string& sub : subs) {
         if (!ListLoose(at + "/" + sub, prefix + sub + "/", files, from, error, depth + 1)) {
             return false;
@@ -3282,6 +3367,8 @@ bool RomfsWhole(const std::string& path) {
 void RunDeleteLoose(std::vector<std::string> folders) {
     std::string error;
     bool ok = true;
+    Deleting deleting;
+    Stage("Checking romfs.bin and counting the loose files...");
     for (const std::string& folder : folders) {
         const std::string loose = folder + "/romfs";
         if (!RomfsWhole(folder + "/romfs.bin")) {
@@ -3294,16 +3381,597 @@ void RunDeleteLoose(std::vector<std::string> folders) {
         if (stat((loose + "/control").c_str(), &st) == 0 && stat((folder + "/control").c_str(), &st) != 0) {
             rename((loose + "/control").c_str(), (folder + "/control").c_str());
         }
-        Stage("Deleting the loose files...");
-#ifdef __SWITCH__
-        ok = R_SUCCEEDED(fsdevDeleteDirectoryRecursively(loose.c_str())); // (one request to the system for them all)
-#else
-        RemoveTree(loose);
-        ok = stat(loose.c_str(), &st) != 0;
-#endif
+        ok = deleting.Add(loose, error);
         if (!ok) {
-            error = "could not delete all of " + loose;
             break;
+        }
+    }
+    if (ok) {
+        Stage("Deleting the loose files...");
+        ok = deleting.Run(error);
+    }
+    Finished(ok, error);
+}
+
+// ---------------------------------------------------------------------------------------------
+// An unpacked game made into one NUP file (docs/nup-lz4b.md; loader/runtime/nup_toc.h): its files and its update's laid over them as
+// one package, its add-on content as one package each. Nothing is compressed: what nx2-flow unpacks, the CPU unpacks as the game runs,
+// and most of a game's files are compressed by the game already. Every file is written with its SHA-256, then the whole is read back.
+
+/// Where a file's bytes are: a file of the card, or a stretch of a romfs.bin (readers[reader]).
+struct NupSource {
+    std::string path;
+    u64 size{}, at{};
+    int reader{-1};
+    u32 file{}; // (its number in the table)
+    bool used{true};
+};
+using NupTree = std::map<std::string, std::pair<u64, u32>>; // (path -> size, source)
+
+struct NupLayer {
+    u64 title{};
+    int kind{};
+    NupTree exefs, romfs;
+    std::vector<u8> facts;
+};
+struct NupMaking {
+    std::vector<NupLayer> layers;
+    std::vector<NupSource> from;
+    std::vector<std::unique_ptr<Nup::Reader>> readers;
+};
+
+/// A RomFS image (one file, or a folder of its parts) and its files, by its own tables.
+bool ListImage(const std::string& path, NupTree& files, NupMaking& m, std::string& error) {
+    std::vector<Nup::Part> parts;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        error = "could not open " + path;
+        return false;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        for (int k = 0; k < kRomfsMostParts; ++k) {
+            char name[8];
+            std::snprintf(name, sizeof name, "/%02d", k);
+            if (stat((path + name).c_str(), &st) != 0) {
+                break;
+            }
+            parts.push_back({path + name, static_cast<u64>(st.st_size)});
+        }
+    } else {
+        parts.push_back({path, static_cast<u64>(st.st_size)});
+    }
+    u64 whole = 0;
+    for (const Nup::Part& p : parts) {
+        whole += p.size;
+    }
+    const std::string bad = path + " is not a RomFS, or is damaged";
+    auto reader = std::make_unique<Nup::Reader>(parts);
+    u8 h[0x50];
+    if (parts.empty() || !reader->ReadAt(0, h, sizeof h) || Rd64(h) != 0x50) {
+        error = bad;
+        return false;
+    }
+    const u64 dirs_at = Rd64(h + 0x18), dirs_size = Rd64(h + 0x20), files_at = Rd64(h + 0x38), files_size = Rd64(h + 0x40), data_at = Rd64(h + 0x48);
+    const auto inside = [&](u64 at, u64 size) { return at <= whole && size <= whole - at; };
+    if (dirs_size > (64u << 20) || files_size > (64u << 20) || !inside(dirs_at, dirs_size) || !inside(files_at, files_size) || data_at > whole) {
+        error = bad;
+        return false;
+    }
+    std::vector<u8> dirs(static_cast<std::size_t>(dirs_size)), entries(static_cast<std::size_t>(files_size));
+    if ((dirs_size && !reader->ReadAt(dirs_at, dirs.data(), dirs.size())) || (files_size && !reader->ReadAt(files_at, entries.data(), entries.size()))) {
+        error = "could not read " + path;
+        return false;
+    }
+    const int number = static_cast<int>(m.readers.size());
+    std::vector<std::pair<u32, std::string>> queue{{0, ""}};
+    constexpr u32 kNone = 0xFFFFFFFF;
+    // (each entry is come to once in a sound table: more steps than it has room for are a circle)
+    u64 steps = dirs_size / 0x18 + files_size / 0x20 + 1;
+    for (std::size_t q = 0; q < queue.size(); ++q) {
+        const auto [at, prefix] = queue[q];
+        if (at + 0x18ull > dirs_size) {
+            error = bad;
+            return false;
+        }
+        for (u32 d = Rd32(dirs.data() + at + 8); d != kNone; d = Rd32(dirs.data() + d + 4)) {
+            if (d + 0x18ull > dirs_size || d + 0x18ull + Rd32(dirs.data() + d + 20) > dirs_size || !steps--) {
+                error = bad;
+                return false;
+            }
+            queue.emplace_back(d, prefix + std::string{reinterpret_cast<const char*>(dirs.data() + d + 0x18), Rd32(dirs.data() + d + 20)} + "/");
+        }
+        for (u32 f = Rd32(dirs.data() + at + 12); f != kNone; f = Rd32(entries.data() + f + 4)) {
+            if (f + 0x20ull > files_size || f + 0x20ull + Rd32(entries.data() + f + 28) > files_size || !steps--) {
+                error = bad;
+                return false;
+            }
+            const u64 off = Rd64(entries.data() + f + 8), size = Rd64(entries.data() + f + 16);
+            if (off > whole - data_at || size > whole - data_at - off) {
+                error = bad;
+                return false;
+            }
+            files[prefix + std::string{reinterpret_cast<const char*>(entries.data() + f + 0x20), Rd32(entries.data() + f + 28)}] =
+                {size, static_cast<u32>(m.from.size())};
+            m.from.push_back({path, size, data_at + off, number, 0, true});
+        }
+    }
+    m.readers.push_back(std::move(reader));
+    return true;
+}
+
+/// A folder's files: its romfs.bin, else its loose romfs/ (as the game loader takes them). False only for one that can't be read.
+bool ListRomfs(const std::string& folder, NupTree& files, NupMaking& m, bool& there, std::string& error) {
+    struct stat st;
+    if (stat(folder.c_str(), &st) == 0 && !S_ISDIR(st.st_mode)) { // (the image itself: "aoc/0001.romfs")
+        there = true;
+        return ListImage(folder, files, m, error);
+    }
+    if (stat((folder + "/romfs.bin").c_str(), &st) == 0) {
+        there = true;
+        return ListImage(folder + "/romfs.bin", files, m, error);
+    }
+    there = stat((folder + "/romfs").c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    if (!there) {
+        return true;
+    }
+    NupTree listed;
+    std::vector<LooseFile> loose;
+    if (!ListLoose(folder + "/romfs", "", listed, loose, error)) {
+        return false;
+    }
+    const u32 first = static_cast<u32>(m.from.size());
+    for (LooseFile& f : loose) {
+        m.from.push_back({std::move(f.path), f.size, 0, -1, 0, true});
+    }
+    for (const auto& [path, entry] : listed) {
+        files[path] = {entry.first, first + entry.second};
+    }
+    return true;
+}
+
+/// A program's modules and its main.npdm, as the game loader takes them from an exefs/.
+bool ListExefs(const std::string& folder, NupTree& files, NupMaking& m, std::string& error) {
+    NupTree listed;
+    std::vector<LooseFile> loose;
+    struct stat st;
+    if (stat((folder + "/exefs/main").c_str(), &st) != 0) {
+        return true;
+    }
+    if (!ListLoose(folder + "/exefs", "", listed, loose, error)) {
+        return false;
+    }
+    for (const auto& [name, entry] : listed) {
+        if (entry.first && name[0] != '.' && name.find('/') == std::string::npos && (name.find('.') == std::string::npos || name == "main.npdm")) {
+            files[name] = {entry.first, static_cast<u32>(m.from.size())};
+            m.from.push_back({loose[entry.second].path, entry.first, 0, -1, 0, true});
+        }
+    }
+    return true;
+}
+
+void PutFact(std::vector<u8>& facts, int kind, const void* data, std::size_t size) {
+    if (!size) {
+        return;
+    }
+    const std::size_t at = facts.size();
+    facts.resize(at + 8 + size);
+    facts[at] = static_cast<u8>(kind);
+    Wr32(facts.data() + at + 4, static_cast<u32>(size));
+    std::memcpy(facts.data() + at + 8, data, size);
+}
+
+/// What the file is to hold: the game with its update's files over its own and its update's program in place of its own, then its
+/// add-on content.
+bool PlanFolder(const FolderSource& src, NupMaking& m, std::string& error) {
+    NupLayer game;
+    game.title = src.title_id;
+    bool any = false, there = false;
+    for (const std::string& folder : {src.base, src.update}) {
+        if (folder.empty()) {
+            continue;
+        }
+        NupTree files, code;
+        if (!ListRomfs(folder, files, m, there, error) || !ListExefs(folder, code, m, error)) {
+            return false;
+        }
+        any = any || there;
+        for (const auto& [path, entry] : files) {
+            game.romfs[path] = entry;
+        }
+        if (code.count("main")) {
+            // (an update that brings no main.npdm: the game's own says what the program may do)
+            if (const auto it = game.exefs.find("main.npdm"); !code.count("main.npdm") && it != game.exefs.end()) {
+                code.insert(*it);
+            }
+            game.exefs = std::move(code);
+        }
+    }
+    if (!game.exefs.count("main")) {
+        error = "the folder has no exefs/main";
+        return false;
+    }
+    if (!any) {
+        error = "the folder has no romfs.bin and no romfs/";
+        return false;
+    }
+    std::vector<u8> npdm;
+    if (const auto it = game.exefs.find("main.npdm"); it != game.exefs.end()) {
+        npdm = ReadAll(m.from[it->second.second].path);
+    }
+    // (readers number the facts from where the NPDM is: without one, from 0)
+    const int first = npdm.empty() ? 0 : 1;
+    PutFact(game.facts, first, npdm.data(), npdm.size());
+    PutFact(game.facts, first + 1, src.nacp.data(), src.nacp.size());
+    if (src.icon.size() > 4 && src.icon[0] == 0xFF && src.icon[1] == 0xD8) {
+        PutFact(game.facts, first + 2, src.icon.data(), src.icon.size());
+    }
+    PutFact(game.facts, first + 3, src.version.data(), src.version.size());
+    PutFact(game.facts, first + 4, src.title.data(), src.title.size());
+    PutFact(game.facts, first + 5, src.publisher.data(), src.publisher.size());
+    m.layers.push_back(std::move(game));
+    for (const auto& [title, folder] : src.addons) {
+        NupLayer addon;
+        addon.title = title;
+        addon.kind = 2;
+        if (!ListRomfs(folder, addon.romfs, m, there, error)) {
+            return false;
+        }
+        if (!there) {
+            error = folder + " has no romfs.bin and no romfs/";
+            return false;
+        }
+        m.layers.push_back(std::move(addon));
+    }
+    return true;
+}
+
+/// The table of contents, but for what is only known once the files are written (where each is, and its sum). `order`: the sources
+/// taken, in the order they are to be written.
+struct NupTable {
+    std::vector<u8> toc;
+    std::size_t packages_at{}, files_at{};
+    std::vector<u32> order;
+    u64 bytes{};
+};
+bool MakeTable(NupMaking& m, NupTable& t, std::string& error) {
+    struct Dir {
+        std::string name;
+        std::vector<u32> children; // (a folder's number, or kFile | a file's)
+    };
+    constexpr u32 kFile = 0x80000000, kNone = 0xFFFFFFFF;
+    std::vector<Dir> dirs;
+    std::vector<std::pair<std::string, u32>> files; // (name, source)
+    struct Roots {
+        u32 root, exefs, romfs;
+    };
+    std::vector<Roots> roots;
+    for (NupSource& s : m.from) {
+        s.used = false;
+    }
+    const auto put = [&](const std::string& name, const NupTree& tree) {
+        const u32 top = static_cast<u32>(dirs.size());
+        dirs.push_back({name, {}});
+        std::map<std::string, u32> known{{"", top}};
+        const std::function<u32(const std::string&)> dir = [&](const std::string& path) -> u32 {
+            if (const auto it = known.find(path); it != known.end()) {
+                return it->second;
+            }
+            const std::size_t slash = path.rfind('/');
+            const u32 parent = dir(slash == std::string::npos ? std::string{} : path.substr(0, slash));
+            const u32 mine = static_cast<u32>(dirs.size());
+            dirs.push_back({path.substr(slash == std::string::npos ? 0 : slash + 1), {}});
+            dirs[parent].children.push_back(mine);
+            return known[path] = mine;
+        };
+        for (const auto& [path, entry] : tree) {
+            const std::size_t slash = path.rfind('/');
+            const u32 in = dir(slash == std::string::npos ? std::string{} : path.substr(0, slash));
+            m.from[entry.second].file = static_cast<u32>(files.size());
+            m.from[entry.second].used = true;
+            dirs[in].children.push_back(kFile | static_cast<u32>(files.size()));
+            files.emplace_back(path.substr(slash == std::string::npos ? 0 : slash + 1), entry.second);
+        }
+        return top;
+    };
+    for (const NupLayer& l : m.layers) {
+        // (a name that is a file here and a folder there: one image can't hold both)
+        for (const auto& [path, entry] : l.romfs) {
+            const auto next = l.romfs.lower_bound(path + "/");
+            if (next != l.romfs.end() && next->first.compare(0, path.size() + 1, path + "/") == 0) {
+                error = path + ": file and folder share the same name";
+                return false;
+            }
+        }
+        const u32 root = static_cast<u32>(dirs.size());
+        dirs.push_back({l.kind == 2 ? "addon" : "base", {}});
+        Roots r{root, kNone, kNone};
+        if (!l.exefs.empty()) {
+            r.exefs = put("exefs", l.exefs);
+            dirs[root].children.push_back(r.exefs);
+        }
+        r.romfs = put("romfs", l.romfs);
+        dirs[root].children.push_back(r.romfs);
+        roots.push_back(r);
+    }
+    u64 children = 0, pool = 0;
+    for (const Dir& d : dirs) {
+        children += d.children.size(), pool += d.name.size();
+    }
+    for (const auto& [name, source] : files) {
+        pool += name.size();
+    }
+    const std::size_t dirs_at = 0x30 + 0x40 * m.layers.size();
+    t.packages_at = 0x30;
+    t.files_at = dirs_at + 0x18 * dirs.size();
+    const std::size_t children_at = t.files_at + 0x50 * files.size();
+    const std::size_t pool_at = children_at + 4 * static_cast<std::size_t>(children);
+    t.toc.assign(pool_at + static_cast<std::size_t>(pool), 0);
+    u8* toc = t.toc.data();
+    std::memcpy(toc, "TOC\x01", 4);
+    Wr32(toc + 4, static_cast<u32>(m.layers.size()));
+    Wr64(toc + 8, dirs.size());
+    Wr64(toc + 16, files.size());
+    Wr64(toc + 24, pool_at);
+    Wr64(toc + 32, pool);
+    for (std::size_t k = 0; k < m.layers.size(); ++k) {
+        u8* p = toc + 0x30 + 0x40 * k;
+        Wr64(p, m.layers[k].title);
+        Wr32(p + 8, roots[k].root);
+        Wr32(p + 12, roots[k].exefs);
+        Wr32(p + 16, roots[k].romfs);
+        p[0x18] = static_cast<u8>(m.layers[k].kind);
+        Wr32(p + 0x28, static_cast<u32>(m.layers[k].facts.size()));
+    }
+    u32 name_at = 0, child = 0;
+    const auto name = [&](u8* p, const std::string& text) {
+        Wr32(p, name_at);
+        Wr32(p + 4, static_cast<u32>(text.size()));
+        std::memcpy(toc + pool_at + name_at, text.data(), text.size());
+        name_at += static_cast<u32>(text.size());
+    };
+    for (std::size_t k = 0; k < dirs.size(); ++k) {
+        u8* p = toc + dirs_at + 0x18 * k;
+        name(p, dirs[k].name);
+        Wr32(p + 8, child);
+        Wr32(p + 12, static_cast<u32>(dirs[k].children.size()));
+        for (const u32 c : dirs[k].children) {
+            Wr32(toc + children_at + 4 * static_cast<std::size_t>(child++), c & kFile ? static_cast<u32>(dirs.size()) + (c & ~kFile) : c);
+        }
+    }
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        u8* p = toc + t.files_at + 0x50 * k;
+        name(p, files[k].first);
+        Wr64(p + 8, m.from[files[k].second].size);
+    }
+    // (in the order the card lists them: a folder's files one after another)
+    for (u32 k = 0; k < m.from.size(); ++k) {
+        if (m.from[k].used) {
+            t.order.push_back(k);
+            t.bytes += (m.from[k].size + 15) & ~15ull;
+        }
+    }
+    return true;
+}
+
+bool PatchStart(const std::string& path, const std::vector<u8>& bytes) {
+    std::FILE* f = std::fopen(path.c_str(), "r+b");
+    const bool ok = f && std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    return f && std::fclose(f) == 0 && ok;
+}
+
+/// The parts of a NUP made here: the one file, or 00, 01... in its folder.
+std::vector<Nup::Part> MadeParts(const std::string& path) {
+    std::vector<Nup::Part> parts;
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        return parts;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return {{path, static_cast<u64>(st.st_size)}};
+    }
+    for (int k = 0; k < kRomfsMostParts; ++k) {
+        char name[8];
+        std::snprintf(name, sizeof name, "/%02d", k);
+        if (stat((path + name).c_str(), &st) != 0) {
+            break;
+        }
+        parts.push_back({path + name, static_cast<u64>(st.st_size)});
+    }
+    return parts;
+}
+
+void RunMakeNup(FolderSource src, std::string into) {
+    std::string error;
+    const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".making";
+    NupMaking m;
+    NupTable t;
+    Stage("Listing the game's files...");
+    RemoveTree(work);
+    bool ok = PlanFolder(src, m, error) && MakeTable(m, t, error);
+    u64 blob = (0x80 + t.toc.size() + 15) & ~15ull, size = blob + t.bytes;
+    for (const NupLayer& l : m.layers) {
+        size += (l.facts.size() + 15) & ~15ull;
+    }
+    if (ok) {
+        const u64 free = FreeSpace(Parent(into) + "/"), need = size + (64ull << 20);
+        if (free && free < need) {
+            error = "needs " + std::to_string(need >> 20) + " MB free on the SD card, which has " + std::to_string(free >> 20) + " MB";
+            ok = false;
+        }
+        std::lock_guard lock{g_mutex};
+        g_progress.total = size + t.bytes; // (written, then read back)
+    }
+    const bool in_parts = ok && RomfsInParts(Parent(into), size);
+    if (ok) {
+        Stage("Writing " + std::to_string(t.order.size()) + " files into the NUP");
+        Out out;
+        ok = (in_parts ? out.OpenParts(work, kRomfsPart) : out.Open(work)) && out.Zeros(blob);
+        for (std::size_t k = 0; ok && k < m.layers.size(); ++k) {
+            const std::vector<u8>& facts = m.layers[k].facts;
+            Wr64(t.toc.data() + t.packages_at + 0x40 * k + 0x20, facts.empty() ? 0 : out.written);
+            ok = out.Write(facts.data(), facts.size()) && out.Zeros(-out.written & 15);
+        }
+        std::vector<u8> block(4u << 20);
+        for (std::size_t k = 0; ok && k < t.order.size(); ++k) {
+            const NupSource& s = m.from[t.order[k]];
+            Sha256Context sha;
+            sha256ContextCreate(&sha);
+            u8* entry = t.toc.data() + t.files_at + 0x50 * static_cast<std::size_t>(s.file);
+            if (s.size) {
+                Wr64(entry + 0x10, out.written);
+                Wr64(entry + 0x18, s.size);
+            }
+            std::FILE* f = nullptr;
+            if (s.size && s.reader < 0) {
+                f = std::fopen(s.path.c_str(), "rb");
+                if (!f) {
+                    error = "could not open " + s.path;
+                    ok = false;
+                    break;
+                }
+                std::setvbuf(f, nullptr, _IONBF, 0);
+            }
+            for (u64 at = 0; ok && at < s.size;) {
+                const std::size_t take = static_cast<std::size_t>(std::min<u64>(block.size(), s.size - at));
+                if (g_cancel) {
+                    ok = false;
+                } else if (f ? std::fread(block.data(), 1, take, f) != take
+                             : !m.readers[static_cast<std::size_t>(s.reader)]->ReadAt(s.at + at, block.data(), take)) {
+                    error = "could not read " + s.path;
+                    ok = false;
+                } else {
+                    sha256ContextUpdate(&sha, block.data(), take);
+                    ok = out.Write(block.data(), take);
+                    at += take;
+                }
+            }
+            if (f) {
+                std::fclose(f);
+            }
+            sha256ContextGetHash(&sha, entry + 0x20);
+            ok = ok && out.Zeros(-out.written & 15);
+        }
+        ok = out.Close() && ok && out.written == size;
+        // the start, now that all is known: the superblock, then the table
+        std::vector<u8> start(0x80 + t.toc.size());
+        std::memcpy(start.data(), "NUP\x01", 4);
+        Wr32(start.data() + 4, 0x80 | 1u << 16);
+        Wr64(start.data() + 8, 0x80);
+        Wr64(start.data() + 16, t.toc.size());
+        Sha256Context sha;
+        sha256ContextCreate(&sha);
+        sha256ContextUpdate(&sha, t.toc.data(), t.toc.size());
+        sha256ContextGetHash(&sha, start.data() + 0x18);
+        Wr64(start.data() + 0x38, blob);
+        Wr64(start.data() + 0x40, size);
+        Wr32(start.data() + 0x48, static_cast<u32>(m.layers.size()));
+        std::memcpy(start.data() + 0x80, t.toc.data(), t.toc.size());
+        ok = ok && PatchStart(in_parts ? work + "/00" : work, start);
+        if (!ok && error.empty()) {
+            error = "could not write the NUP file (check free SD card space)";
+        }
+    }
+    if (ok) {
+        Stage("Checking the NUP...");
+        Nup::Reader r{MadeParts(work)};
+        NupToc toc;
+        ok = ReadToc(r, toc, error);
+        for (u64 k = 0; ok && k < toc.nfiles; ++k) {
+            const NupFile f = toc.File(k);
+            ok = DecodeNupFile(r, f, [](const u8*, std::size_t n) { g_done += n; return true; }, error, toc.Name(f.name_off, f.name_len)) && !g_cancel;
+        }
+    }
+    if (ok && rename(work.c_str(), into.c_str()) != 0) {
+        error = "could not give the NUP file its name";
+        ok = false;
+    }
+    if (!ok) {
+        RemoveTree(work);
+    }
+    Finished(ok, error);
+}
+
+/// The unpacked folders deleted, only once the NUP is seen to hold each of their files, of the same size. Only what is a game's is
+/// taken away: anything else in those folders stays, and they with it.
+void RunDeleteFolder(FolderSource src, std::string nup) {
+    std::string error;
+    NupMaking m;
+    Stage("Comparing the folder with the NUP...");
+    bool ok = PlanFolder(src, m, error);
+    m.readers.clear(); // (the images let go of, to be deleted)
+    if (ok) {
+        const std::vector<Nup::Part> held_in = Nup::PartsOf(nup);
+        Nup::Reader r{held_in};
+        NupToc toc;
+        ok = ReadToc(r, toc, error);
+        std::map<std::pair<u64, std::string>, u64> held; // (an add-on's title, or 0 for the game; path -> size)
+        std::vector<NupPackage> packages = toc.packages;
+        std::stable_sort(packages.begin(), packages.end(), [](const NupPackage& a, const NupPackage& b) {
+            return a.kind != b.kind ? a.kind < b.kind : a.version < b.version;
+        });
+        for (const NupPackage& p : packages) {
+            for (const auto& [dir, prefix] : {std::pair{p.exefs, "exefs/"}, std::pair{p.romfs, "romfs/"}}) {
+                std::vector<std::pair<std::string, u64>> list;
+                if (ok && dir != 0xFFFFFFFF && !toc.Walk(dir, prefix, list)) {
+                    error = "the NUP's table of contents is damaged";
+                    ok = false;
+                }
+                for (const auto& [path, k] : list) {
+                    held[{p.kind == 2 ? p.title : 0, path}] = toc.File(k).size;
+                }
+            }
+        }
+        for (const NupLayer& l : m.layers) {
+            for (const auto& [tree, prefix] : {std::pair{&l.exefs, "exefs/"}, std::pair{&l.romfs, "romfs/"}}) {
+                for (const auto& [path, entry] : *tree) {
+                    const auto it = held.find({l.kind == 2 ? l.title : 0, prefix + path});
+                    if (ok && (it == held.end() || it->second != entry.first)) {
+                        error = "the NUP does not have this folder's " + (prefix + path) + ": nothing was deleted";
+                        ok = false;
+                    }
+                }
+            }
+        }
+    }
+    if (ok) {
+        Stage("Deleting the unpacked folder...");
+        Deleting deleting;
+        for (const auto& [title, folder] : src.addons) {
+            struct stat st;
+            const bool image = stat(folder.c_str(), &st) == 0 && !S_ISDIR(st.st_mode);
+            ok = ok && (image ? deleting.Add(folder, error) : deleting.Add(folder + "/romfs", error) && deleting.Add(folder + "/romfs.bin", error));
+        }
+        for (const std::string& folder : {src.update, src.base}) {
+            for (const char* part : {"/exefs", "/romfs", "/romfs.bin", "/info.txt", "/icon.jpg", "/control.nacp", "/direct.txt"}) {
+                ok = ok && (folder.empty() || deleting.Add(folder + part, error));
+            }
+        }
+        ok = ok && deleting.Run(error);
+        const auto shut = [](std::string path, int levels) { // (a folder left empty, but for what a copying program put in it)
+            for (int k = 0; k < levels; ++k) {
+                for (const char* junk : {"/.listing", "/.DS_Store", "/Thumbs.db", "/desktop.ini"}) {
+                    std::remove((path + junk).c_str());
+                }
+                if (rmdir(path.c_str()) != 0) {
+                    break;
+                }
+                path = Parent(path);
+                if (path == Parent(path) || path.empty()) {
+                    break;
+                }
+            }
+        };
+        // (an add-on's own folder, or of an image the folder it was in; then "dlc/". "Game/updates/<number>" and "Game" with them, when
+        // nothing else is there; never the folder of all the games)
+        for (const auto& [title, folder] : src.addons) {
+            struct stat st;
+            const bool folder_there = stat(folder.c_str(), &st) == 0;
+            shut(folder_there ? folder : Parent(folder), folder_there ? 2 : 1);
+        }
+        for (const std::string& folder : {src.update, src.base}) {
+            if (!folder.empty()) {
+                shut(folder, src.levels);
+            }
         }
     }
     Finished(ok, error);
@@ -3341,6 +4009,22 @@ bool StartJoin(const std::vector<std::string>& folders, std::string& error) {
         return false;
     }
     g_thread = std::thread{RunJoin, folders};
+    return true;
+}
+
+bool StartMakeNup(const FolderSource& from, const std::string& into, std::string& error) {
+    if (!Begin(error)) {
+        return false;
+    }
+    g_thread = std::thread{RunMakeNup, from, into};
+    return true;
+}
+
+bool StartDeleteFolder(const FolderSource& from, const std::string& nup, std::string& error) {
+    if (!Begin(error)) {
+        return false;
+    }
+    g_thread = std::thread{RunDeleteFolder, from, nup};
     return true;
 }
 
