@@ -145,6 +145,10 @@ jobs:
               to be enough).
             - The log of a game with loose files says what the card takes to find a file by its name, in a large folder and a small one,
               and to read at scattered places of an open file (`[probe]` lines).
+            - **Start > Make a NUP file**, in the options of an unpacked game (a `romfs/` folder or a `romfs.bin`): puts the game, its
+              update and its DLC into one uncompressed NUP file. Files the update replaces are kept once, every file is read back and
+              checked, and the folder is deleted only if you say so afterward.
+            - Deleting loose files or an unpacked folder shows how many files are deleted so far.
             - The game's log says how long the start took, up to the first picture.
             - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in
               `/nx2-flow/cache/icons.txt`: send that file with a report.

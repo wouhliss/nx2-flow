@@ -27,7 +27,7 @@
 
 namespace Flow {
 
-inline constexpr const char* kVersion = "0.9.3-beta.10";
+inline constexpr const char* kVersion = "0.9.3-beta.11";
 
 /// What was pressed since the last frame (a direction held repeats: the caller sees to it).
 struct Input {
@@ -134,7 +134,7 @@ private:
     /// A question put to the user over whatever is on screen, and what a yes does (and X, when it has a third answer).
     enum class Ask { None, OpenAdvanced, DeleteSlot, MakeSlot, LeaveTransfer, LaunchWarning, Unpack, SmallSave, StopUnpack, Told, CardOut,
                      Enlarge, UseLoaderSaves, DeleteDups, DeleteMarked, DeleteMarkedSure, Bits, BitsSure, Services, Dump, Exit, ProgressOff, LeftGame,
-                     DeleteFile, DeleteFileSure, Cut, Join, JoinLoose, DeleteLoose, UsbSpeed, OverlaySure,
+                     DeleteFile, DeleteFileSure, Cut, Join, JoinLoose, DeleteLoose, MakeNup, DeleteFolder, UsbSpeed, OverlaySure,
                      RestoreBackup, DeleteBackup, RestoreAside, NoCompat, StandInOn, StandInOff, DeleteNro, UngroupFolder,
                      HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure };
 
@@ -197,6 +197,9 @@ private:
     /// An unpacked game's loose files joined into one romfs.bin, or (remove) deleted once they are.
     void AskDeleteLoose();
     void BeginLoose(const Game& game, bool remove);
+    void AskMakeNup(const Game& game);
+    void AskDeleteFolder(const Game& game);
+    void BeginFolderNup(const Game& game, bool remove);
     void FinishLoose(const Extract::Progress& p);
     void BeginDump(bool layered);
     struct AskHit {
@@ -770,7 +773,7 @@ private:
     // A game being unpacked: a copy of it as it was listed, and the folder made of it.
     Game unpacking;
     std::string unpack_into;
-    int loose_job{}; // (Mode::Unpack for loose files instead: 1 joined, 2 deleted)
+    int loose_job{}; // (Mode::Unpack for loose files instead: 1 joined, 2 deleted; for the folder: 3 made into a NUP, 4 deleted)
     float unpack_since{};
     // A game card's dump of several games: which one is unpacked (0: not chosen yet), how many it has, and the list to choose from.
     std::uint64_t unpack_want{};

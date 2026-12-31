@@ -179,6 +179,13 @@ bool NewerUpdate(const std::string& had, const std::string& other);
 /// An unpacked game's folders with loose files (romfs/): its own, its update's and, with `addons`, its add-on content's. `unjoined`:
 /// those with no romfs.bin, else those that have one besides.
 std::vector<std::string> LooseFolders(const Game& game, bool unjoined, bool addons = false);
+/// An unpacked game's add-on content, each by its title id, as the game loader finds it: a folder with romfs.bin or romfs/, or a
+/// file ("aoc/0001.romfs"). Paths of the card. False when one is there that nothing tells the number of.
+bool FolderAddons(const Game& game, std::vector<std::pair<std::uint64_t, std::string>>& out);
+/// An unpacked game's control data and icon (a JPEG), its update's before its own: empty when it has none.
+void FolderControl(const Game& game, std::vector<unsigned char>& nacp, std::vector<unsigned char>& icon);
+/// How many folders up from an unpacked game's, itself included, are its own ("Game/base": 2).
+int FolderLevels(const Game& game, const std::string& games_folder);
 /// The size of a game folder's romfs.bin (a path of the card): one file, or a folder of parts (romfs.bin/00, 01, ..., as kaiHEN
 /// reads them: up to the first that isn't there). 0 when there is none.
 std::uint64_t RomfsBytes(const std::string& card_path);

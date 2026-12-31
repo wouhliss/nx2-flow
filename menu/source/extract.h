@@ -24,7 +24,7 @@ namespace Extract {
 struct Progress {
     bool running{};
     bool finished{}; // The last one ended (well or not): `error` is empty when it went well.
-    std::uint64_t done{}, total{}; // Bytes written, of all there are to write.
+    std::uint64_t done{}, total{}; // Bytes written, of all there are to write (deleting: files).
     std::string stage;   // What it is doing, in words.
     std::string error;   // Why it stopped, when it did.
     std::string folder;  // The folder made (card path as the C library takes it), once it is whole.
@@ -70,6 +70,23 @@ bool StartPrepare(const std::string& nsp, const std::string& update, const std::
 bool StartJoin(const std::vector<std::string>& folders, std::string& error);
 /// Those loose files deleted, each folder's only when its romfs.bin is whole (it can't be stopped).
 bool StartDeleteLoose(const std::vector<std::string>& folders, std::string& error);
+
+/// An unpacked game, for a NUP file made of it: its folder (exefs/, and romfs.bin or romfs/), its update's, and its add-on content's,
+/// each by its title id (a folder with romfs.bin or romfs/, or the image itself). Paths as the C library takes them.
+struct FolderSource {
+    std::uint64_t title_id{};
+    std::string title, publisher, version;
+    std::vector<std::uint8_t> nacp, icon;
+    std::string base, update;
+    std::vector<std::pair<std::uint64_t, std::string>> addons;
+    int levels{1}; // How many folders up from base, itself included, are the game's own (StartDeleteFolder: deleted when left empty).
+};
+/// One NUP file `into`, uncompressed: the game with its update's files over its own, and its add-on content; every file read back and
+/// checked before it is given its name. The folders are left as they are. On a card that takes no file so large, `into` is a folder
+/// of parts (00, 01...), which the menu and the game loader read as the one file.
+bool StartMakeNup(const FolderSource& from, const std::string& into, std::string& error);
+/// Those folders deleted, once `nup` is seen to hold every file of theirs (it can't be stopped).
+bool StartDeleteFolder(const FolderSource& from, const std::string& nup, std::string& error);
 
 /// The games in an NSP or a game card's dump (a collection's card has several): read with the keys, at once.
 struct Title {
