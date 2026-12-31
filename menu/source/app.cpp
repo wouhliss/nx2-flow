@@ -5668,8 +5668,8 @@ std::vector<App::Row> App::SheetRows() {
             add(kCatStart, kSheetJoinLoose,
                 {"Join loose files", !loose.empty() ? "Not joined" : "Joined (the loose files are still here)",
                  !loose.empty() ? "This game was unpacked as thousands of separate files, and the console spends most of a loading screen finding "
-                                  "them. A joins them into one file, romfs.bin, which the game then reads. Takes several minutes, and as much "
-                                  "free space as the game's files."
+                                  "them by name. A puts them back into one file, romfs.bin, as they were before the game was unpacked. Takes several "
+                                  "minutes, and until the separate files are deleted, as much free space as they take."
                                 : "The game reads romfs.bin now, and no longer needs the loose files. A deletes them to free space (asked first)."});
         }
         // (only for a game with loose files: the others have none to keep together)

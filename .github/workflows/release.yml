@@ -143,6 +143,8 @@ jobs:
             - A 32-bit game that ends itself says why in `/nx2-flow/rom32-log.txt`, with the requests that failed before it.
               Super Mario 3D All-Stars' programs are given the launch parameter its own menu would have given them (not known yet
               to be enough).
+            - The log of a game with loose files says what the card takes to find a file by its name, in a large folder and a small one,
+              and to read at scattered places of an open file (`[probe]` lines).
             - The game's log says how long the start took, up to the first picture.
             - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in
               `/nx2-flow/cache/icons.txt`: send that file with a report.
