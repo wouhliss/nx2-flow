@@ -4385,7 +4385,10 @@ void RunDeleteFolder(FolderSource src, std::string nup) {
         for (const auto& [title, folder] : src.addons) {
             struct stat st;
             const bool folder_there = stat(folder.c_str(), &st) == 0;
-            shut(folder_there ? folder : Parent(folder), folder_there ? 2 : 1);
+            // ("dlc/<its title id>/0/": one more, its version's)
+            const std::string name = folder.substr(folder.rfind('/') + 1);
+            const bool version = name.size() <= 10 && name.find_first_not_of("0123456789") == std::string::npos;
+            shut(folder_there ? folder : Parent(folder), folder_there ? version ? 3 : 2 : 1);
         }
         for (const std::string& folder : {src.update, src.base}) {
             if (!folder.empty()) {

@@ -8,7 +8,8 @@
 
 // ---------------------------------------------------------------- a report's fields (MessagePack: a map of names to values)
 // A report also holds what tells one console from another (its serial number, its network's addresses). So only the fields whose
-// names are of these are written, and of the others not even the names.
+// names are of these are written; of the others only the names, where erpt_names asks for them (the menu's layered-restore.txt).
+static int erpt_names;
 static int erpt_wanted(const char *name, unsigned len) {
     static const char *const parts[] = {"Register", "Backtrace", "MappedAddr", "FaultAddr", "ProcessorState", "ProgramCounter", "LinkRegister",
                                         "StackPointer", "Exception", "AbortType", "AbortFlag", "ProgramId", "Aarch64", "Aarch32"};
@@ -101,6 +102,20 @@ static void erpt_fields(const unsigned char *b, unsigned size, char *to, size_t 
         if (say && n + 1 < room) to[n++] = '\n', to[n] = 0;
         read += !r.bad;
     }
+    if (erpt_names && !r.bad) {
+        ErptRead again = {b, 0, size, 0};
+        erpt_next(&again, &count);
+        erpt_put(to, room, &n, "  (its other fields, by name only:", 34);
+        for (unsigned long long k = 0; k < count && !again.bad; k++) {
+            if (erpt_next(&again, &len) != 's' || again.bad || len > again.size - again.at) break;
+            const char *name = (const char *)b + again.at;
+            again.at += (unsigned)len;
+            if (!erpt_wanted(name, (unsigned)len)) erpt_put(to, room, &n, " ", 1), erpt_put(to, room, &n, name, (unsigned)len);
+            erpt_value(&again, 0, 0, to, room, &n);
+        }
+        erpt_put(to, room, &n, ")", 1);
+        if (n + 1 < room) to[n++] = '\n', to[n] = 0;
+    }
     // (whether that was all of it: a report with no registers in it, or one this couldn't read to its end)
     char t[96];
     const int said = snprintf(t, sizeof t, "  (%llu of the report's %llu fields read, %u of %u bytes)\n", read, count, r.at, size);
@@ -162,7 +177,10 @@ static int erpt_last(char *to, size_t size, char *more, size_t more_size, s64 fr
                                      : !strcmp(code, "2168-0006") ? "the program ended itself (a break)" : !strcmp(code, "2168-0008") ? "a system call the kernel didn't allow"
                                      : !strncmp(code, "2168-", 5) ? "a fault" : "an error of the system's or of a program's (not a fault)";
                     snprintf(to, size, "error %s: %s", code, what);
-                    if (more_size) erpt_fields(report, have, more, more_size);
+                    if (more_size) {
+                        const int n = from ? snprintf(more, more_size, "  (written %lld s after that start)\n", (long long)(when - from)) : 0;
+                        if (n >= 0 && (size_t)n < more_size) erpt_fields(report, have, more + n, more_size - (size_t)n);
+                    }
                     found = 1;
                     break;
                 }

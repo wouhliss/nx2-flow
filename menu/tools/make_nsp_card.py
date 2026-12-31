@@ -287,7 +287,7 @@ def main():
     put(f'Kept Mixed [{g:016X}]/updates/x.nsp', nsp(title(UPDATE, u, 65536)))
     # 24 to 26: everything loose, as a user's card has it: "Game_v1.1.0/base/", "updates/", "dlc/"; the add-on content in a folder
     # named by its title id, in ones named by its number, or in none. Among its files, ones that look like games
-    for k, places in ((24, ('dlc/{a:016X}', 'dlc/{b:016X}')), (25, ('dlc/1', 'dlc/0002')), (26, ('dlc',))):
+    for k, places in ((24, ('dlc/{a:016X}', 'dlc/{b:016X}/0')), (25, ('dlc/1', 'dlc/0002')), (26, ('dlc',))):
         g, u, a, b = ids(k)
         name = {24: 'LooseById_v1.1.0', 25: 'Loose By Number v2.0', 26: 'Loose ROM'}[k]
         unpacked(f'{name}/base', g, files={'a.txt': b'old'})

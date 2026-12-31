@@ -463,6 +463,9 @@ static u32 card_through_hen(void) {
     return 0;
 }
 #endif
+#ifndef ROM32_HOST_TEST
+static void trace_start(void);  // (below)
+#endif
 static int card_state;  // 0: not tried; 1: open; -1: it couldn't be
 static u32 card_why;    // (why not, through kaiHEN: card_through_hen's answer)
 static u32 card_how;    // (how it was opened: 1 in the game's domain, 2 through kaiHEN)
@@ -507,9 +510,138 @@ static int card_open(u32 h, u32 root) {
 #endif
     say("[rom32] the card is open (%x: 1 in the game's domain, 2 through kaiHEN; session %x, object %x)\n", card_how, card_session,
         card_sd);
+    trace_start();
     return 1;
 #endif
 }
+
+#ifndef ROM32_HOST_TEST
+// ---------------------------------------------------------------- the game's calls of its SDK (its Detailed log, <folder>/debug)
+// A game that ends itself, or that the system ends, leaves nothing that says where on a Switch 2 (no fault reaches the program, and
+// the console's own record of it has no registers). So with the Detailed log on, each slot by which the game's main module and its
+// subsdks call another module's function is pointed at a stub of this module's, once the log is open: the first call of each
+// function is a line of the log, with the place it came from, and so are its 1024th, 2048th and so on. The last lines are then what
+// the game was doing. The function goes on as it was called: its arguments, the slot's address in r12 (what a PLT leaves there, for
+// a slot rtld binds at its first call), the stack and the floating-point registers are as they were.
+__attribute__((used)) volatile struct {
+    char magic[16];
+    u32 on;  // (written by nx2-flow after its mark)
+} rom32_trace = {"NX2ROM32-TRACE1", 0};
+#define TRACE_MAX 3072
+#define STR2(x) #x
+#define STR(x) STR2(x)
+static struct {
+    u32 real, slot, count;
+    const char *name;
+} traced[TRACE_MAX];
+static u32 traced_n;
+extern const u8 nx2_trace_stubs[] HIDDEN;
+__asm__(".text\n.arm\n.fpu vfpv3-d16\n.align 3\n.hidden nx2_trace_stubs\n.type nx2_trace_stubs, %function\nnx2_trace_stubs:\n"
+        ".set nx2_k, 0\n.rept " STR(TRACE_MAX) "\n    movw r12, #nx2_k\n    b nx2_trace_all\n.set nx2_k, nx2_k + 1\n.endr\n"
+        "nx2_trace_all:\n"
+        "    sub sp, sp, #8\n"                  // (where it goes: at sp + 24)
+        "    push {r0-r3, r12, lr}\n"
+        "    vpush {d0-d7}\n"
+        "    add r0, sp, #64\n    mov r1, r12\n    mov r2, lr\n"
+        "    bl nx2_trace_note\n"               // (writes the slot's address in r12's place, and the function at + 24)
+        "    vpop {d0-d7}\n"
+        "    pop {r0-r3, r12, lr}\n"
+        "    ldr pc, [sp], #8\n"
+        ".size nx2_trace_stubs, . - nx2_trace_stubs\n.fpu softvfp\n");
+__attribute__((used)) HIDDEN void nx2_trace_note(u32 *frame, u32 k, u32 from) {
+    frame[4] = traced[k].slot, frame[6] = traced[k].real;
+    const u32 n = __atomic_add_fetch(&traced[k].count, 1, __ATOMIC_RELAXED);
+    if (n != 1 && (n < 1024 || (n & (n - 1)))) return;
+    // (never waited for long: this may be called with the lock held, by a function of the SDK's this module asked)
+    for (int tries = 0; __atomic_exchange_n(&lock_word, 1, __ATOMIC_ACQUIRE); tries++) {
+        if (tries >= 100) return;
+        svc_sleep(50000);
+    }
+    say_name = traced[k].name;
+    say(n == 1 ? "[call] %s, from %x\n" : "[call] %s, from %x, call %x (hexadecimal)\n", from, n, 0);
+    give();
+}
+// the names worth a line: the SDK's own, the graphics' and a program's ends (not the C library's, called all the time)
+static int trace_wanted(const char *n) {
+    static const char *const begins[] = {"_ZN2nn", "_ZNK2nn", "nn", "nv", "vk", "gl", "egl", "abort", "exit", "_ZSt9terminate", "__cxa_throw", "__cxa_pure", "__assert"};
+    for (u32 k = 0; k < sizeof begins / sizeof *begins; k++) {
+        u32 c = 0;
+        while (begins[k][c] && n[c] == begins[k][c]) c++;
+        if (!begins[k][c]) return 1;
+    }
+    return 0;
+}
+// under the lock, once the log is open
+static void trace_start(void) {
+    if (!rom32_trace.on || traced_n) return;
+    const u32 mine = (u32)nx2_trace_stubs;
+    u32 at = 0, left = 0;
+    for (int regions = 0; regions < 4096; regions++) {
+        u32 base, size, perm;
+        if (!query_region(at, &base, &size, &perm) || base + size <= at) break;
+        at = base + size;
+        if ((perm & 7) != 5 || size < 0x100) continue;
+        const u8 *m = (const u8 *)base;
+        const u32 mod0 = rd32(m + 4);
+        if ((mod0 & 3) || mod0 > 0x10000000u) continue;
+        u32 b0, s0, p0;  // (a module's MOD0 may be past its code)
+        if (mod0 >= size - 8 && (!query_region(base + mod0, &b0, &s0, &p0) || !(p0 & 1))) continue;
+        if (rd32(m + mod0) != 0x30444F4Du) continue;
+        say("[rom32] a module at %x, its code %x bytes\n", base, size, 0);
+        if (mine - base < size) continue;
+        const u8 *dyn = m + mod0 + (int)rd32(m + mod0 + 4);
+        u32 symtab = 0, strtab = 0, hash = 0, rel = 0, rel_size = 0, kind = 17;
+        for (int k = 0; k < 128; k++, dyn += 8) {
+            const u32 tag = rd32(dyn), v = rd32(dyn + 4);
+            if (!tag) break;
+            if (tag == 6) symtab = v;
+            else if (tag == 5) strtab = v;
+            else if (tag == 4) hash = v;
+            else if (tag == 23) rel = v;
+            else if (tag == 2) rel_size = v;
+            else if (tag == 20) kind = v;
+        }
+        if (!symtab || !strtab || !hash || !rel) continue;
+        // (not the SDK itself, nor the system's code for Switch games: their own calls are of no use here, and too many)
+        int system = 0;
+        const u32 count = rd32(m + hash + 4);
+        for (u32 i = 1; i < count && i < 200000 && !system; i++) {
+            const u8 *sym = m + symtab + i * 16;
+            if (!*(const u16 *)(sym + 14)) continue;
+            const char *n = (const char *)(m + strtab + rd32(sym));
+            static const char *const theirs[] = {"_ZN2nn6compat", "_ZN2nn2ro25LookupNextSymbolForCompat", "_ZN2nn2os13CreateThread"};
+            for (u32 k = 0; k < 3 && !system; k++) {
+                u32 c = 0;
+                while (theirs[k][c] && n[c] == theirs[k][c]) c++;
+                system = !theirs[k][c];
+            }
+        }
+        if (system) continue;
+        const u32 step = kind == 7 ? 12 : 8, had = traced_n;
+        for (u32 r = 0; r + step <= rel_size; r += step) {
+            const u8 *e = m + rel + r;
+            const u32 info = rd32(e + 4), slot = base + rd32(e);
+            if ((info & 0xFF) != 22 || !(info >> 8)) continue;  // (JUMP_SLOT)
+            const u8 *sym = m + symtab + (info >> 8) * 16;
+            const char *n = (const char *)(m + strtab + rd32(sym));
+            const u32 real = *(const volatile u32 *)slot;
+            if (!real || !trace_wanted(n)) continue;
+            if (traced_n >= TRACE_MAX) {
+                left++;
+                continue;
+            }
+            u32 b, s, p;
+            if (!query_region(slot, &b, &s, &p) || !(p & 2)) continue;
+            traced[traced_n].real = real, traced[traced_n].slot = slot, traced[traced_n].name = n;
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            *(volatile u32 *)slot = (u32)nx2_trace_stubs + traced_n * 8;
+            traced_n++;
+        }
+        say("[rom32] of the module at %x, %x of its calls are written below as they are first made\n", base, traced_n - had, 0);
+    }
+    if (left) say("[rom32] %x more calls aren't: no room\n", left, 0, 0);
+}
+#endif
 
 // ---------------------------------------------------------------- the map: where the RomFS image is in the NSP
 // rom32.map (nx2-flow writes it; little endian):

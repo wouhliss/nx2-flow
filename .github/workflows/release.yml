@@ -155,6 +155,11 @@ jobs:
             - **Settings > Library > Back up a game card** can save the game straight into a NUP file, compressed or not, or into a
               folder with one `romfs.bin`, beside the XCI file. Not its DLC, which only the XCI file has.
             - Deleting loose files or an unpacked folder shows how many files are deleted so far.
+            - An unpacked game's DLC is also found one folder deeper, in a folder named by its version (`dlc/<its title id>/0/romfs/`), as
+              Donkey Kong Bananza's was. A game's page says which update it loads, how many DLC, and which DLC folders have no files.
+            - A NUP game's page says whether it is compressed, how, and how much smaller that makes it.
+            - With **Detailed log** on, `/nx2-flow/rom32-log.txt` says what a 32-bit game asks of its SDK, up to where it ends. Super
+              Mario 3D All-Stars still doesn't start: this is to find out why. The overlay, which can't draw over it, is left out.
             - The game's log says how long the start took, up to the first picture.
             - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in
               `/nx2-flow/cache/icons.txt`: send that file with a report.

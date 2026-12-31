@@ -505,6 +505,7 @@ static void start(void) {
     static int started;
     if (started) return;
     started = 1;
+    log_flush();  // (what the module's init said, before anything here can go wrong)
     read_settings();
     tick_freq = freq_find();
     say("[ovl32] the overlay of nx2-flow for a 32-bit game (settings %u): limit %u, boost %u", settings.version, (u32)limit, (u32)boost);
@@ -513,6 +514,7 @@ static void start(void) {
     say("; console mode %u; console %u\n", (u32)mode_start, (u32)console, 0);
     say("[ovl32] the system's counter: %u a second; the menu opens with %s\n", (u32)tick_freq, (u32)(const char *)settings.keys, 0);
     keep_start();
+    log_flush();
 }
 
 // ---------------------------------------------------------------- the controllers (the game's own calls of nn::hid)

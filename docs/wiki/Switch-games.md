@@ -33,7 +33,7 @@ kind: an unpacked game can't take its update or DLC from an NSP.
 `Update` or with the update's title id (it ends in `800`): `Game/game/` and `Game/update/`, or `Game/[0100...0800]/`. The two are
 shown as one game. The game loader runs the update's code and lays its files over the game's; LayeredFS uses the game's folder alone.
 Its unpacked DLC can be beside it too, as `Game/dlc/<the DLC's title id>/romfs/` (or `romfs.bin`). A folder named by the DLC's number,
-`Game/dlc/1/`, works too; files right in `Game/dlc/romfs/` are taken for the first DLC.
+`Game/dlc/1/`, works too, and so does a folder named by its version inside either (`Game/dlc/<the DLC's title id>/0/romfs/`; the newest is taken); files right in `Game/dlc/romfs/` are taken for the first DLC.
 Loose files are read from the SD card only, not from a USB drive or a PC.
 
 A game unpacked as thousands of loose files loads slowly: each file is found by its name on the card. In the game's options:

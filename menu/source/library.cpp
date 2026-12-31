@@ -359,6 +359,26 @@ Place PlaceOf(const std::string& games_folder, const std::string& path) {
 
 /// Whether a folder has a game's files: romfs.bin, or loose in romfs/.
 bool HasRomfs(const std::string& folder) { return Exists(folder + "/romfs.bin") || IsFolder(folder + "/romfs"); }
+/// An add-on's folder, or the newest of the folders in it that are named by its version, as an update's are ("dlc/<its title id>/0/":
+/// a report, 2026-12-31): the one with its files. Empty: neither has any. (The game loader has the same rule: nsp.c, folder_addon)
+std::string AddonFiles(const std::string& folder) {
+    if (HasRomfs(folder)) {
+        return folder;
+    }
+    std::string found;
+    std::uint64_t newest = 0;
+    for (const std::string& name : ListFolders(folder)) {
+        if (name.empty() || name.size() > 10 || name.find_first_not_of("0123456789") != std::string::npos) {
+            continue;
+        }
+        const std::uint64_t version = std::strtoull(name.c_str(), nullptr, 10);
+        if ((found.empty() || version > newest) && HasRomfs(folder + "/" + name)) {
+            found = folder + "/" + name;
+            newest = version;
+        }
+    }
+    return found;
+}
 
 /// The containers in a folder and, `deeper` levels down, in the folders in it that aren't one
 /// themselves. What a container is, whole or in parts, is for Nup::Entry to say.
@@ -1193,7 +1213,10 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
     }
     for (const auto& [of, u] : newest) {
         games[of].update_folder = games[u].path;
-        games[of].note += " + Update";
+        // (its number too, when that is its folder's name and it says no version)
+        const std::string number = games[u].path.substr(games[u].path.rfind('/') + 1);
+        const bool numbered = games[u].version.empty() && number.find_first_not_of("0123456789") == std::string::npos;
+        games[of].note += numbered ? " + Update " + number : " + Update";
         if (!games[u].version.empty()) {
             games[of].version = games[u].version;
         }
@@ -1217,15 +1240,24 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
             if (!AddonNamed(name) || UpdateNamed(name) || at == game.path) {
                 continue;
             }
+            int unread = 0;
             for (const std::string& one : ListFolders(at)) {
                 const std::uint64_t id = IdInName(one);
                 const bool number = !one.empty() && one.size() <= 4 && one.find_first_not_of("0123456789") == std::string::npos &&
                                     std::atoi(one.c_str()) > 0 && std::atoi(one.c_str()) <= 0xFFF;
                 const bool its = (id & 0xFFF) && (id & 0x00FFFFFFFFFFF000ull) == ((game.title_id & 0x00FFFFFFFFFFF000ull) + 0x1000);
-                game.addons += (number || its) && HasRomfs(at + "/" + one);
+                if (number || its) {
+                    const bool files = !AddonFiles(at + "/" + one).empty();
+                    game.addons += files;
+                    unread += !files;
+                }
             }
             if (!game.addons && HasRomfs(at)) {
                 game.addons = 1;
+                unread = 0;
+            }
+            if (unread) { // (said, so that a DLC the game doesn't get isn't taken for one it does)
+                game.note += " + " + std::to_string(unread) + " DLC without files (no romfs.bin or romfs/ found)";
             }
             if (game.addons) {
                 game.addon_folder = at;
@@ -1289,13 +1321,14 @@ bool FolderAddons(const Game& game, std::vector<std::pair<std::uint64_t, std::st
             }
         };
         for (const std::string& name : ListFolders(at, &files)) {
-            if (!HasRomfs(at + "/" + name)) {
+            const std::string its = AddonFiles(at + "/" + name);
+            if (its.empty()) {
                 continue;
             }
             const bool number = beside && name.size() <= 4 && name.find_first_not_of("0123456789") == std::string::npos;
             const std::uint64_t id = number ? base + static_cast<std::uint64_t>(std::atoi(name.c_str())) : IdInName(name);
             if ((id & 0xFFF) && !((id ^ base) & 0x00FFFFFFFFFFF000ull)) {
-                add(id, at + "/" + name);
+                add(id, its);
             } else {
                 all = false;
             }
@@ -1370,7 +1403,10 @@ std::vector<std::string> LooseFolders(const Game& game, bool unjoined, bool addo
             DIR* d = at.empty() ? nullptr : opendir(OnCard(at).c_str());
             while (const dirent* e = d ? readdir(d) : nullptr) {
                 if (e->d_name[0] != '.') {
-                    look(at + "/" + e->d_name);
+                    const std::string its = AddonFiles(at + "/" + e->d_name);
+                    if (!its.empty()) {
+                        look(its);
+                    }
                 }
             }
             if (d) {
@@ -1529,6 +1565,7 @@ std::vector<Game> RemoteFiles(const std::vector<std::pair<std::string, std::uint
                 game.title = Flat(info.title);
                 game.publisher = Flat(info.publisher);
                 game.version = Flat(info.display_version);
+                game.note = Nup::Packing({{path, size}});
                 if (!info.icon.empty() && !Exists(std::string{kCache} + "/" + game.id + ".jpg")) {
                     MakeFolders(kCache);
                     if (std::FILE* out = std::fopen(OnCard(std::string{kCache} + "/" + game.id + ".jpg").c_str(), "wb")) {
@@ -1569,7 +1606,7 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
     // What was read before: a line for each container (name, size, time, then what it said).
     const std::string cache_path = std::string{kCache} + "/library.txt";
     // (and with which list of names: with a longer one, a game that doesn't say its name may have it now)
-    const std::string read_with = "read2-names" + std::to_string(Nup::KnownTitles());
+    const std::string read_with = "read3-names" + std::to_string(Nup::KnownTitles());
     std::map<std::string, std::vector<std::string>> known;
     if (std::FILE* f = std::fopen(OnCard(cache_path).c_str(), "rb")) {
         char line[2048];
@@ -1658,6 +1695,9 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
                 if (info.addons != 0) {
                     game.note += (game.note.empty() ? "" : ", ") + std::to_string(info.addons) +
                                  (info.addons == 1 ? " DLC" : " DLCs");
+                }
+                if (const std::string packing = Nup::Packing(find.found.parts); !packing.empty()) {
+                    game.note += (game.note.empty() ? "" : ", ") + packing;
                 }
                 if (!info.icon.empty()) {
                     MakeFolders(kCache);

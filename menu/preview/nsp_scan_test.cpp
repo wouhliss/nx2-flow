@@ -294,7 +294,10 @@ int main(int argc, char** argv) {
             for (const char* name : {"f0.bin", "a/f5.bin", "a/new/n.bin"}) {
                 put(at + "/updates/131072/romfs/" + name, want[name] = std::string{"updated "} + name);
             }
-            put(at + "/dlc/01000000001c1003/romfs/d.bin", "add-on 3");
+            put(at + (image ? "/dlc/01000000001c1003/65536/romfs/d.bin" : "/dlc/01000000001c1003/romfs/d.bin"), "add-on 3");
+            if (image) { // (an older version of it beside)
+                put(at + "/dlc/01000000001c1003/0/romfs/old.bin", "add-on 3, older");
+            }
             put(at + "/dlc/7/romfs/x/e.bin", "add-on 7");
             std::string error;
             if (image) {
@@ -331,6 +334,10 @@ int main(int argc, char** argv) {
             Check(found.size() == 1 && found[0].dups.size() == 1 && found[0].dups[0].form == Flow::Game::Form::Nup &&
                       found[0].dups[0].title == "Made Game" && found[0].dups[0].version == "1.2.0" && found[0].dups[0].note.find("2 DLC") == 0,
                   "the library lists it with its folder" + kind);
+            const std::string packing = found[0].dups.empty() ? "" : found[0].dups[0].note;
+            Check(pack == NupPack::None ? packing == "2 DLCs, not compressed"
+                                        : packing.find(pack == NupPack::Fast ? "compressed (LZ4), " : "compressed (Zstandard") != std::string::npos,
+                  "how it is compressed: " + packing + kind);
             // unpacked again: byte for byte
             const std::vector<Nup::Part> parts = Nup::PartsOf(image ? into + "/00" : into);
             const std::string back = Flow::OnCard("/nup back");
@@ -361,7 +368,8 @@ int main(int argc, char** argv) {
             }
             Check(Extract::StartDeleteFolder(from, parts[0].path, error), "the folder is deleted" + kind);
             error = wait();
-            Check(error.empty() && fs::exists(at) == image && !fs::exists(at + "/base") && !fs::exists(at + "/updates") && !fs::exists(at + "/dlc"),
+            Check(error.empty() && fs::exists(at) == image && !fs::exists(at + "/base") && !fs::exists(at + "/updates") &&
+                      fs::exists(at + "/dlc") == image && !fs::exists(at + "/dlc/01000000001c1003/65536"), // (an older DLC, not in the NUP, is left)
                   "the folder is deleted: " + error + kind);
             fs::remove(at + "/notes.txt");
             found = Flow::ScanGames(games_at);
