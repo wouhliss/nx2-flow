@@ -135,6 +135,8 @@ int main(int argc, char** argv) {
     folder("Theirs_v1.0/base", 0x0400FFFFFFFF3000), folder("Theirs_v1.0/updates/65536", 0x0400FFFFFFFF3000);
     Put(at / "Theirs_v1.0/updates/65536/control/control.nacp", Nacp("Named By Its Update"));
     Put(at / "Theirs_v1.0/updates/65536/control/icon_AmericanEnglish.dat", square);
+    folder("Beside_v1.0/base", 0x0400FFFFFFFF5000), folder("Beside_v1.0/updates/65536", 0x0400FFFFFFFF5000);
+    Put(at / "Beside_v1.0/control/control.nacp", Nacp("Named Beside It")), Put(at / "Beside_v1.0/control/icon_AmericanEnglish.dat", square);
     Put(at / "Pokemon Pokopia [0400A3A01EE4C000].nup", NupOf(0x0400A3A01EE4C000, {{0, Npdm(0x0400A3A01EE4C000)}}));
     Put(at / "Yoshi [0400245021D2C000].nup",
         NupOf(0x0400245021D2C000, {{0, Npdm(0x0400245021D2C000)}, {4, Str("Yoshi and the Mysterious Book [0400245021D2C000]")}}));
@@ -148,11 +150,12 @@ int main(int argc, char** argv) {
     for (const char* look : {"first look", "from what was kept"}) {
         std::printf("-- %s\n", look);
         games = Flow::ScanGames(Flow::kDefaultGames);
-        Check(games.size() == 9, "9 games: " + std::to_string(games.size()));
+        Check(games.size() == 10, "10 games: " + std::to_string(games.size()));
         Named(games, "040074a01bf12000", "Donkey Kong Bananza");
         Named(games, "0400d4201c6ea000", "Mario Tennis Fever");
         Named(games, "0400ffffffff1000", "Mine");
         Named(games, "0400ffffffff3000", "Named By Its Update");
+        Named(games, "0400ffffffff5000", "Named Beside It");
         Named(games, "0400a3a01ee4c000", "Pok\u00e9mon Pokopia");
         Named(games, "0400245021d2c000", "Yoshi and the Mysterious Book");
         Named(games, "010015100b514000", "Super Mario Bros. Wonder");
@@ -169,6 +172,7 @@ int main(int argc, char** argv) {
         return !g->icon.empty();
     };
     Check(shown("0400ffffffff3000"), "an update's icon is its game's");
+    Check(shown("0400ffffffff5000"), "an icon in a folder beside base/");
     Check(shown("0400d4201c6eb000"), "a NUP file's own icon");
     Check(!shown("040074a01bf12000"), "none before the download, for a game whose files have none");
     g_answer = wide;

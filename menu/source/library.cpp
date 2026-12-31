@@ -544,12 +544,40 @@ std::string PlainName(std::string name) {
 
 /// Where a game folder keeps its control data and pictures: at its top, in control/, or in the loose romfs/ (as a dump
 /// of the game's files has it): in romfs/control/ there.
-const char* const kFolderDataDirs[] = {"", "/control", "/romfs", "/romfs/control"};
+/// Then in any other folder at its top, and, of "Game/base" or "Game/updates/<number>", in "Game" and the folders at its top
+/// that are no part of the game themselves ("Game/control/", "Game/meta/").
+std::vector<std::string> FolderDataDirs(const std::string& card_path) {
+    std::vector<std::string> dirs;
+    for (const char* sub : {"", "/control", "/romfs", "/romfs/control"}) {
+        dirs.push_back(card_path + sub);
+    }
+    const auto inside = [&](const std::string& of, bool parts) {
+        for (const std::string& name : ListFolders(of)) {
+            const std::string low = Lower(name);
+            if (name[0] != '.' && low != "exefs" && low != "romfs" && low != "aoc" && low != "romfs.bin" && low != "mods" &&
+                !(parts && (BaseNamed(name) || UpdateNamed(name) || AddonNamed(name) || IsGameFolder(of + "/" + name)))) {
+                dirs.push_back(of + "/" + name);
+            }
+        }
+    };
+    inside(card_path, false);
+    // (only up from a folder named as a part of a game: above any other is the folder of all the games)
+    std::string at = card_path;
+    for (int up = 0; up < 2 && at.rfind('/') != std::string::npos && at.rfind('/') != 0; ++up) {
+        const std::string name = at.substr(at.rfind('/') + 1);
+        at.resize(at.rfind('/'));
+        if (BaseNamed(name) || UpdateNamed(name)) {
+            dirs.push_back(at);
+            inside(at, true);
+            break;
+        }
+    }
+    return dirs;
+}
 
 /// The control data (control.nacp) of a game folder, whichever of those places it is in: its bytes, or empty.
 std::vector<unsigned char> FolderNacp(const std::string& card_path) {
-    for (const char* sub : kFolderDataDirs) {
-        const std::string dir = card_path + sub;
+    for (const std::string& dir : FolderDataDirs(card_path)) {
         for (const char* name : {"/control.nacp", "/control/control.nacp"}) {
             const std::vector<unsigned char> nacp = ReadSmall(OnCard(dir + name), 1 << 20);
             if (!nacp.empty()) {
@@ -563,8 +591,7 @@ std::vector<unsigned char> FolderNacp(const std::string& card_path) {
 /// The icon picture of a game folder: icon.jpg, icon.png, or the control data's own (icon_<language>.dat, a JPEG),
 /// in the same places as the control data. A card path; empty when the folder has none.
 std::string FolderIconFile(const std::string& card_path) {
-    for (const char* sub : kFolderDataDirs) {
-        const std::string dir = card_path + sub;
+    for (const std::string& dir : FolderDataDirs(card_path)) {
         for (const char* name : {"/icon.jpg", "/icon.jpeg", "/icon.png", "/icon.dat", "/icon_AmericanEnglish.dat", "/icon_BritishEnglish.dat"}) {
             if (Exists(dir + name)) {
                 return dir + name;
