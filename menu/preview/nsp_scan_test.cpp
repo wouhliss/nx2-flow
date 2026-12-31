@@ -264,7 +264,9 @@ int main(int argc, char** argv) {
         npdm.replace(0x100, 4, "ACI0");
         const std::uint64_t title = 0x01000000001c0000ull;
         std::memcpy(npdm.data() + 0x110, &title, 8);
-        for (const bool image : {false, true}) { // (from loose files, then the same from a romfs.bin)
+        using Extract::NupPack;
+        // (from loose files, then the same from a romfs.bin, in parts; each way of compressing)
+        for (const auto& [image, pack] : {std::pair{false, NupPack::None}, {true, NupPack::None}, {false, NupPack::Fast}, {true, NupPack::Small}}) {
             fs::remove_all(Flow::OnCard(games_at));
             std::map<std::string, std::string> want; // (romfs of the game, the update's laid over it)
             put(at + "/base/exefs/main", "old program");
@@ -274,6 +276,16 @@ int main(int argc, char** argv) {
                 const std::string name = (k % 4 ? k % 4 == 1 ? "a/" : "a/b c/" : "") + std::string{"f"} + std::to_string(k) + ".bin";
                 want[name] = std::string(static_cast<std::size_t>(k == 9 ? 9 << 20 : k * 53 % 6000), static_cast<char>(k + 1));
                 put(at + "/base/romfs/" + name, want[name]);
+            }
+            // (over 16 MB: one that shrinks, and one that doesn't)
+            for (const char* name : {"big text.bin", "a/big noise.bin"}) {
+                std::string& data = want[name];
+                std::uint32_t seed = 1;
+                for (data.resize((20 << 20) + 123); char& ch : data) {
+                    seed = seed * 1664525u + 1013904223u;
+                    ch = static_cast<char>(name[0] == 'b' ? 'a' + (seed >> 24) % 5 : seed >> 24);
+                }
+                put(at + "/base/romfs/" + name, data);
             }
             put(at + "/base/romfs/a/.listing", "not the game's");
             put(at + "/updates/131072/exefs/main", "new program");
@@ -289,7 +301,7 @@ int main(int argc, char** argv) {
                 Check(Extract::StartJoin({at + "/base", at + "/updates/131072", at + "/dlc/7"}, error) && wait().empty(), "joined first");
                 Check(Extract::StartDeleteLoose({at + "/base", at + "/updates/131072", at + "/dlc/7"}, error) && wait().empty(), "and no loose files left");
             }
-            const std::string kind = image ? " (romfs.bin)" : " (loose files)";
+            const std::string kind = std::string{image ? " (romfs.bin" : " (loose files"} + (pack == NupPack::None ? ")" : pack == NupPack::Fast ? ", LZ4)" : ", Zstandard)");
             std::vector<Flow::Game> found = Flow::ScanGames(games_at);
             Check(found.size() == 1 && found[0].form == Flow::Game::Form::Folder && !found[0].update_folder.empty() && found[0].title_id == title,
                   "the unpacked game is listed" + kind + [&] { std::string l; for (const auto& g : found) l += "\n   " + g.path + " " + g.id + " " + g.update_folder + " " + g.error; return l; }());
@@ -310,7 +322,7 @@ int main(int argc, char** argv) {
             from.levels = Flow::FolderLevels(found[0], games_at);
             Check(from.levels == 2, "two folders are the game's own" + kind);
             Extract::SetRomfsAlwaysInParts(image);
-            Check(Extract::StartMakeNup(from, into, error), "a NUP is made: " + error + kind);
+            Check(Extract::StartMakeNup(from, into, pack, error), "a NUP is made: " + error + kind);
             error = wait();
             Extract::SetRomfsAlwaysInParts(false);
             Check(error.empty() && fs::is_directory(into) == image, "a NUP is made: " + error + kind);
@@ -335,9 +347,9 @@ int main(int argc, char** argv) {
             }
             Check(same == static_cast<int>(want.size()) && rom.find(".listing") == std::string::npos, std::to_string(same) + " files are the game's" + kind);
             fs::remove_all(back);
-            if (!image) {
-                fs::copy_file(into, Flow::OnCard("/made.nup"), fs::copy_options::overwrite_existing);
-            }
+            const fs::path made = Flow::OnCard(pack == NupPack::None ? image ? "/made-parts.nup" : "/made.nup" : pack == NupPack::Fast ? "/made-lz4.nup" : "/made-zstd.nup");
+            fs::copy_file(parts[0].path, made, fs::copy_options::overwrite_existing);
+            Check(pack == NupPack::None ? fs::file_size(made) > (49u << 20) : fs::file_size(made) < (36u << 20), std::to_string(fs::file_size(made)) + " bytes" + kind);
             // the folder deleted: not while a file of it isn't in the NUP; then what is the game's, and nothing else
             put(at + "/base/exefs/subsdk1", "one more");
             put(at + "/updates/131072/exefs/subsdk1", "one more");
@@ -356,6 +368,30 @@ int main(int argc, char** argv) {
             Check(found.size() == 1 && found[0].form == Flow::Game::Form::Nup, "the NUP is the game now" + kind);
         }
         fs::remove_all(Flow::OnCard(games_at));
+        // straight from an NSP and its update, as from a game card: the same program and files as unpacked
+        std::string error;
+        for (const auto& [name, pack] : {std::pair{"plain", NupPack::None}, {"plain", NupPack::Fast}, {"packed", NupPack::None}, {"packed", NupPack::Small}}) {
+            const std::string src = Flow::OnCard("/direct/") + name + ".nsp";
+            const std::string nup = Flow::OnCard("/direct.nup"), one = Flow::OnCard("/direct one"), two = Flow::OnCard("/direct two");
+            for (const std::string& path : {nup, one, two}) {
+                fs::remove_all(path);
+            }
+            Check(Extract::StartNsp(src, "", g_keys, one, 0, error) && wait().empty(), "an NSP is unpacked");
+            Check(Extract::StartNspNup(src, "", g_keys, nup, 0, pack, error), "an NSP is made a NUP: " + error);
+            error = wait();
+            Check(error.empty(), "an NSP is made a NUP: " + error);
+            Check(Extract::StartNup(Nup::PartsOf(nup), two, error) && wait().empty(), "and that unpacked");
+            for (const char* file : {"/exefs/main", "/exefs/main.npdm"}) {
+                Check(!get(one + file).empty() && get(one + file) == get(two + file), std::string{file} + " is the NSP's");
+            }
+            // (each image as its own tables have it: the same file, whole)
+            const std::string a = get(one + "/romfs.bin"), b = get(two + "/romfs.bin");
+            std::uint64_t size = 0;
+            const std::size_t at = a.find("line 0 of a file"), there = b.find("line 0 of a file"), end = a.find("the end");
+            size = end == std::string::npos ? 0 : end + 7 - at;
+            Check(size > 500000 && there != std::string::npos && a.compare(at, size, b, there, size) == 0, std::string{name} + ": the file is the NSP's");
+            Check(pack == NupPack::None ? fs::file_size(nup) > size : fs::file_size(nup) < size / 2, std::string{name} + ": " + std::to_string(fs::file_size(nup)) + " bytes");
+        }
     }
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;

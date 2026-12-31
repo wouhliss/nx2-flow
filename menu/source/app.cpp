@@ -322,6 +322,7 @@ constexpr int kSheetLanguage = 153;  // (the language the game is told of, game.
 constexpr int kSheetDlc = 154;       // (its add-on content, given to it or not)
 constexpr int kSheetJoinLoose = 166; // (an unpacked game's romfs/ joined into one romfs.bin: Extract::StartJoin)
 constexpr int kSheetMakeNup = 167;   // (an unpacked game, its update and its DLC made into one NUP file: Extract::StartMakeNup)
+constexpr int kSheetUnpackNup = 168; // (the other way: a NUP file unpacked into a folder with one romfs.bin; then, the NUP deleted)
 constexpr int kSheetBootCache = 165; // (what the game opens as it starts, kept in one file for its next starts: loader/runtime/bootcache.h)
 constexpr int kSheetPerfReset = 155; // (the performance options back to their defaults)
 constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: the game's own, or forced; LayeredFS)
@@ -330,7 +331,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache, kSheetJoinLoose, kSheetMakeNup};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache, kSheetJoinLoose, kSheetMakeNup, kSheetUnpackNup};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -3210,25 +3211,27 @@ void App::OpenDump() {
     const std::uint64_t free = Extract::FreeSpace(OnCard("/"));
     PutQuestion(Ask::Dump, "Back up game card?",
                 "The card is only read: nothing is written to it. Card size: " + HumanSize(facts.size) + " (" + HumanSize(free) + " free on SD). Save to " + games_folder +
-                    " as an .xci file" +
-                    (keys ? std::string{" or extract directly to a LayeredFS folder"} +
-                                (unpack_games > 1 ? " (largest of " + std::to_string(unpack_games) + " titles)." : ".")
-                          : std::string{" (place keys at "} + kKeys + " to extract directly).") +
+                    " as an .xci file (the whole card, DLC too)" +
+                    (keys ? std::string{", as an unpacked folder with one romfs.bin, or as one NUP file. The last two are the game alone"} +
+                                (unpack_games > 1 ? " (largest of " + std::to_string(unpack_games) + " titles)" : "") + ", without DLC."
+                          : std::string{" (place keys at "} + kKeys + " to make a NUP file or a romfs.bin directly).") +
                     " Keep it for yourself: a backup is only for the console that owns the card.",
                 "XCI file", "Back");
     if (keys) {
-        ask_x = "LayeredFS folder";
+        ask_x = "romfs.bin";
+        ask_y = "NUP file";
     }
 }
 
-void App::BeginDump(bool layered) {
+void App::BeginDump(DumpAs as) {
+    const std::string ending = as == DumpAs::Xci ? ".xci" : as == DumpAs::Nup ? ".nup" : "";
     const std::string name = FolderNameFor(unpacking.title, "Game card");
-    std::string into = games_folder + "/" + name + (layered ? "" : ".xci");
+    std::string into = games_folder + "/" + name + ending;
     if (Exists(into)) {
-        into = games_folder + "/" + name + " [" + std::to_string(static_cast<long long>(time * 1000)) + "]" + (layered ? "" : ".xci");
+        into = games_folder + "/" + name + " [" + std::to_string(static_cast<long long>(time * 1000)) + "]" + ending;
     }
     if (!CardTakesName(into)) { // (a name the card refuses: a plain one, which it takes)
-        into = games_folder + "/Game card [" + std::to_string(static_cast<long long>(time * 1000)) + "]" + (layered ? "" : ".xci");
+        into = games_folder + "/Game card [" + std::to_string(static_cast<long long>(time * 1000)) + "]" + ending;
     }
     const std::uint64_t need = unpacking.size + (64ull << 20);
     const std::uint64_t free = Extract::FreeSpace(OnCard("/"));
@@ -3240,15 +3243,16 @@ void App::BeginDump(bool layered) {
     }
     unpack_into = into;
     std::string error;
-    const bool ok = layered ? Extract::StartNsp(Extract::kCard, std::string{}, OnCard(kKeys), OnCard(into), unpack_want, error)
-                            : Extract::StartXci(OnCard(into), error);
+    const bool ok = as == DumpAs::Nup    ? Extract::StartNspNup(Extract::kCard, std::string{}, OnCard(kKeys), OnCard(into), unpack_want, nup_pack, error)
+                    : as == DumpAs::Folder ? Extract::StartNsp(Extract::kCard, std::string{}, OnCard(kKeys), OnCard(into), unpack_want, error)
+                                           : Extract::StartXci(OnCard(into), error);
     if (!ok) {
         Extract::CardDone();
         Notice("Could not back up game card: " + error, true);
         return;
     }
     dumping = true;
-    dump_xci = !layered;
+    dump_as = as;
     Platform::KeepAwake(true);
     unpack_since = time;
     mode = Mode::Unpack;
@@ -3908,6 +3912,7 @@ void App::DoLayeredStart() {
 }
 
 void App::AskUnpack(const Game& game) {
+    unpack_ask_delete = false;
     const bool nsp = game.form == Game::Form::Nsp;
     if (nsp && !Exists(kKeys)) {
         PutQuestion(Ask::Told, "Console keys required",
@@ -4132,13 +4137,73 @@ void App::AskMakeNup(const Game& game) {
                     "title id or its number (0001, 0002...), then try again.", "OK", "Back", true);
         return;
     }
-    PutQuestion(Ask::MakeNup, "Make a NUP file?",
-                std::string{"Copies this game"} + (game.update_folder.empty() ? "" : ", its update") +
-                    (addons ? (game.update_folder.empty() ? " and its " : " and its ") + Count(addons, "DLC", "DLCs") : std::string{}) +
-                    " into one NUP file in " + games_folder + "/. It is not compressed: it needs about as much free space as the game's files, "
-                    "and nothing has to be unpacked while you play. Takes several minutes (every file is read back and checked): keep the "
-                    "console on. The folder is not changed; you are asked afterward whether to delete it.",
-                "Make it", "Back");
+    AskPackNup(false, std::string{"Copies this game"} + (game.update_folder.empty() ? "" : ", its update") +
+                          (addons ? (game.update_folder.empty() ? " and its " : " and its ") + Count(addons, "DLC", "DLCs") : std::string{}) +
+                          " into one NUP file. The folder is not changed; you are asked afterward whether to delete it. ");
+}
+
+/// How the NUP file to be made is compressed, asked before it is: of an unpacked game, or of the game card.
+void App::AskPackNup(bool card, const std::string& first) {
+    pack_card = card;
+    PutQuestion(Ask::PackNup, card ? "Save the card as a NUP file?" : "Make a NUP file?",
+                first + "Compression: None loads fastest, and needs about as much space as the game's files. LZ4 is smaller and quick to unpack "
+                "while you play. Zstandard is the smallest, and the slowest to load. Many games are compressed by their makers already, and "
+                "hardly shrink. Takes several minutes, longer with compression (every file is read back and checked): keep the console on.",
+                "None", "Back");
+    ask_x = "LZ4";
+    ask_y = "Zstandard";
+}
+
+void App::BeginPackNup(Extract::NupPack pack) {
+    nup_pack = pack;
+    if (pack_card) {
+        BeginDump(DumpAs::Nup);
+    } else if (const Game* game = Selected()) {
+        BeginFolderNup(*game, false);
+    }
+}
+
+void App::AskUnpackNup(const Game& game) {
+    std::uint64_t size = 0;
+    std::string error;
+    if (!Extract::NupSize(NupPartsOf(game), size, error)) {
+        PutQuestion(Ask::Told, "Could not read the NUP file", error + ".", "OK", "Back", true);
+        return;
+    }
+    const std::uint64_t free = Extract::FreeSpace(OnCard("/"));
+    if (free && free < size + (64ull << 20)) {
+        PutQuestion(Ask::Told, "Not enough space on SD card",
+                    "Unpacking requires " + HumanSize(size) + " free (" + HumanSize(free) + " available).", "OK", "Back", true);
+        return;
+    }
+    unpacking = game;
+    unpack_want = 0;
+    unpack_games = 1;
+    unpack_prepare = unpack_prepare64 = false;
+    PutQuestion(Ask::UnpackNup, "Unpack to romfs.bin?",
+                "Unpacks this NUP file into a folder in " + games_folder + "/, with one romfs.bin (" + HumanSize(size) + ", " + HumanSize(free) +
+                    " free). Takes several minutes: keep the console on. The NUP file is not changed; you are asked afterward whether to "
+                    "delete it.",
+                "Unpack", "Back");
+    unpack_ask_delete = true;
+}
+
+void App::AskDeleteNup() {
+    PutQuestion(Ask::DeleteNup, "Delete the NUP file?",
+                "The game is unpacked, and every file taken from the NUP file was checked. While both are here, the game still starts from the "
+                "NUP file; once it is deleted, from the folder. Saves and settings are kept. This can't be undone. This question is also in "
+                "the game's options, Start > Delete the NUP file.",
+                "Delete", "Keep", true);
+}
+
+void App::SelectPath(const std::string& path) {
+    for (std::size_t k = 0; k < games.size(); ++k) {
+        if (games[k].path == path) {
+            selected = static_cast<int>(k);
+            position = static_cast<float>(selected);
+            lap = 0;
+        }
+    }
 }
 
 void App::AskDeleteFolder(const Game& game) {
@@ -4174,7 +4239,7 @@ void App::BeginFolderNup(const Game& game, bool remove) {
             Notice(nup + " is already there", true);
             return;
         }
-        if (!Extract::StartMakeNup(NupSourceOf(game, games_folder, true), OnCard(nup), error)) {
+        if (!Extract::StartMakeNup(NupSourceOf(game, games_folder, true), OnCard(nup), nup_pack, error)) {
             Notice("Could not start: " + error, true);
             return;
         }
@@ -4318,6 +4383,8 @@ void App::FinishUnpack(const Extract::Progress& p) {
     }
     const bool prepared = unpack_prepare || unpack_prepare64;
     unpack_prepare = unpack_prepare64 = false;
+    const bool ask_delete = unpack_ask_delete;
+    unpack_ask_delete = false;
     if (dumping) {
         dumping = false;
         Extract::CardDone();
@@ -4341,7 +4408,7 @@ void App::FinishUnpack(const Extract::Progress& p) {
                 lap = 0;
             }
         }
-        Notice(dump_xci ? "Saved as XCI" : "Backed up and unpacked");
+        Notice(dump_as == DumpAs::Xci ? "Saved as XCI" : dump_as == DumpAs::Nup ? "Saved as a NUP file" : "Backed up and unpacked (romfs.bin)");
         return;
     }
     if (!p.error.empty()) {
@@ -4366,7 +4433,7 @@ void App::FinishUnpack(const Extract::Progress& p) {
     // the container, deleted now that the folder is whole (an NSP's update with it); a game card's dump of several games is kept,
     // and every file when the extraction screen says so
     const bool multi_card = unpack_games > 1;
-    const bool keep = multi_card || unpack_keep || prepared; // (a prepared game's files are read from its file: never deleted)
+    const bool keep = multi_card || unpack_keep || prepared || ask_delete; // (a prepared game's files are read from its file: never deleted)
     bool removed = keep || RemoveGame(unpacking);
     if (!keep && !unpacking.update.empty()) {
         removed = RemoveWithParts(unpacking.update) && removed;
@@ -4386,6 +4453,14 @@ void App::FinishUnpack(const Extract::Progress& p) {
     if (files_return) {
         files_return = false;
         OpenFiles();
+    }
+    if (ask_delete) {
+        if (const Game* game = Selected(); game && game->path == made && NupDup(*game)) {
+            AskDeleteNup();
+        } else {
+            Notice("Unpacked to romfs.bin (the NUP file is kept)");
+        }
+        return;
     }
     if (prepared) {
         Notice("Prepared: its files stay in the " + std::string{unpacking.card_dump ? "XCI" : "NSP"} + " file. Press A to start.");
@@ -5004,21 +5079,36 @@ void App::PutQuestion(Ask what, std::string title, std::string text, std::string
     ask_no = std::move(no);
     ask_warning = warning;
     ask_x.clear();
+    ask_y.clear();
     ask_x_is_y = false;
 }
 
 Request App::UpdateAsk(const Input& in) {
     if (in.b) {
-        if (ask == Ask::Dump) {
+        if (ask == Ask::Dump || (ask == Ask::PackNup && pack_card)) {
             Extract::CardDone();
         }
         ask = Ask::None;
         pending_launch = {};
         return {};
     }
+    if (in.y && !ask_y.empty()) { // (a fourth answer)
+        const Ask what = ask;
+        ask = Ask::None;
+        if (what == Ask::Dump) {
+            AskPackNup(true);
+        } else if (what == Ask::PackNup) {
+            BeginPackNup(Extract::NupPack::Small);
+        }
+        return {};
+    }
     if ((ask_x_is_y ? in.y : in.x) && !ask_x.empty()) {
         const Ask what = ask;
         ask = Ask::None;
+        if (what == Ask::PackNup) {
+            BeginPackNup(Extract::NupPack::Fast);
+            return {};
+        }
         if (what == Ask::StuckFix) {
             std::string where, list;
             int only = 0;
@@ -5070,7 +5160,7 @@ Request App::UpdateAsk(const Input& in) {
             return {};
         }
         if (what == Ask::Dump) {
-            BeginDump(true);
+            BeginDump(DumpAs::Folder);
             return {};
         }
         if (what == Ask::Unpack) { // (a 64-bit game's NSP: unpacked it all, in place of prepared)
@@ -5228,14 +5318,34 @@ Request App::UpdateAsk(const Input& in) {
             BeginLoose(*game, what == Ask::DeleteLoose);
         }
         break;
-    case Ask::MakeNup:
+    case Ask::PackNup:
+        BeginPackNup(Extract::NupPack::None);
+        break;
     case Ask::DeleteFolder:
         if (game) {
-            BeginFolderNup(*game, what == Ask::DeleteFolder);
+            BeginFolderNup(*game, true);
+        }
+        break;
+    case Ask::UnpackNup:
+        BeginUnpack();
+        break;
+    case Ask::DeleteNup:
+        if (game) {
+            bool removed = true;
+            for (const Game& d : game->dups) {
+                if (d.form == Game::Form::Nup) {
+                    removed = RemoveGame(d) && removed;
+                }
+            }
+            const std::string path = game->path;
+            std::remove(OnCard(std::string{kCache} + "/library.txt").c_str());
+            Rescan();
+            SelectPath(path);
+            Notice(removed ? "NUP file deleted" : "Could not delete the NUP file", !removed);
         }
         break;
     case Ask::Dump:
-        BeginDump(false);
+        BeginDump(DumpAs::Xci);
         break;
     case Ask::DeleteFile:
         PutQuestion(Ask::DeleteFileSure, "Sure? This can't be undone",
@@ -5802,14 +5912,24 @@ std::vector<App::Row> App::SheetRows() {
                                   "minutes, and until the separate files are deleted, as much free space as they take."
                                 : "The game reads romfs.bin now, and no longer needs the loose files. A deletes them to free space (asked first)."});
         }
+        if (game->form == Game::Form::Nup && !game->OnUsb() && game->path.rfind(games_folder + "/", 0) == 0) {
+            add(kCatStart, kSheetUnpackNup,
+                {"Unpack to romfs.bin", "",
+                 "A unpacks this NUP file into a folder: the game's program, one romfs.bin with all its files (its updates' laid over them), and "
+                 "its DLC. Nothing is left to unpack while you play. The NUP file is kept until you say otherwise."});
+        } else if (game->form == Game::Form::Folder && game->loader_folder && NupDup(*game)) {
+            add(kCatStart, kSheetUnpackNup,
+                {"Delete the NUP file", "",
+                 "This game is here twice: as a NUP file, which it starts from, and unpacked. A deletes the NUP file (asked first): the game "
+                 "then starts from its folder."});
+        }
         if (CanMakeNup(*game) && !StartsLayered(*game)) {
             const bool made = NupDup(*game) != nullptr;
             add(kCatStart, kSheetMakeNup,
                 {"Make a NUP file", made ? "Made (the unpacked folder is still here)" : "Not made",
                  made ? "The game starts from its NUP file now, and no longer needs its folder. A deletes the folder to free space (asked first)."
-                      : "A puts this unpacked game, its update and its DLC into one NUP file. It loads as fast as a romfs.bin (much faster than "
-                        "thousands of separate files), and is one file to keep or copy. Not compressed. Until the folder is deleted, it needs as "
-                        "much free space again."});
+                      : "A puts this unpacked game, its update and its DLC into one NUP file, compressed or not (asked first). Loads much faster than "
+                        "thousands of separate files, and is one file to keep or copy. Until the folder is deleted, it needs free space of its own."});
         }
         // (only for a game with loose files: the others have none to keep together)
         if (game->form == Game::Form::Folder && !LooseFolders(*game, true).empty()) {
@@ -6469,6 +6589,13 @@ void App::ChangeSheet(int row, int dir, bool press) {
                         "Join", "Back");
         } else {
             AskDeleteLoose();
+        }
+        break;
+    case kSheetUnpackNup:
+        if (game->form == Game::Form::Nup) {
+            AskUnpackNup(*game);
+        } else {
+            AskDeleteNup();
         }
         break;
     case kSheetMakeNup:
@@ -7473,7 +7600,7 @@ std::vector<App::Row> App::SettingsRows() {
         manage.primary = true;
         rows.push_back(std::move(manage));
     }
-    rows.push_back({"Back up a game card", "A", "Dump the inserted game card to .xci or an unpacked LayeredFS folder. Only for the console that owns the card.", false});
+    rows.push_back({"Back up a game card", "A", "Dump the inserted game card to an .xci file, a NUP file (compressed or not) or an unpacked folder with romfs.bin. Only for the console that owns the card.", false});
     static const char* const kLevelNames[] = {"Off", "Low", "Medium", "High"};
     const std::string sound_help = sound_why.empty() ? std::string{} : " " + sound_why;
     rows.push_back({"Sounds", kLevelNames[std::clamp(sound_level, 0, 3)], "Menu sounds (moving, choosing, going back). A style may have its own." + sound_help, true});
@@ -14087,6 +14214,9 @@ void App::DrawAsk(Canvas& c) {
     if (!ask_x.empty()) {
         total += PillWidth(font, ask_x_is_y ? "Y" : "X", ask_x) + 12;
     }
+    if (!ask_y.empty()) {
+        total += PillWidth(font, "Y", ask_y) + 12;
+    }
     int px = x + (w - total) / 2;
     ask_hits.clear();
     const int py = y + h - 56;
@@ -14100,6 +14230,11 @@ void App::DrawAsk(Canvas& c) {
         ask_hits.push_back({px, py - 6, px + pw, py + 46, ask_x_is_y ? 'y' : 'x'});
         px += pw + 12;
     }
+    if (!ask_y.empty()) {
+        const int pw = DrawPill(c, font, px, py, "Y", ask_y, false);
+        ask_hits.push_back({px, py - 6, px + pw, py + 46, 'y'});
+        px += pw + 12;
+    }
     const int bw = DrawPill(c, font, px, py, "B", ask_no, false);
     ask_hits.push_back({px, py - 6, px + bw, py + 46, 'b'});
 }
@@ -14109,7 +14244,7 @@ void App::DrawUnpack(Canvas& c) {
     const int W = c.Width();
     const int w = 860, x = (W - w) / 2, y = 150, h = 330;
     c.FillRoundRect(x, y, w, h, 16, kColBg);
-    DrawGameHead(c, x, y, w, unpacking, loose_job ? (loose_job == 4 ? "Deleting the unpacked folder" : loose_job == 3 ? "Making a NUP file" : loose_job == 2 ? "Deleting the loose files" : "Joining the loose files") : !dumping ? unpack_prepare ? "Preparing the 32-bit game" : unpack_prepare64 ? "Preparing for LayeredFS" : "Unpacking for LayeredFS" : dump_xci ? "Backing up game card" : "Backing up game card for LayeredFS");
+    DrawGameHead(c, x, y, w, unpacking, loose_job ? (loose_job == 4 ? "Deleting the unpacked folder" : loose_job == 3 ? "Making a NUP file" : loose_job == 2 ? "Deleting the loose files" : "Joining the loose files") : !dumping ? unpack_prepare ? "Preparing the 32-bit game" : unpack_prepare64 ? "Preparing for LayeredFS" : (unpack_ask_delete ? "Unpacking to romfs.bin" : "Unpacking for LayeredFS") : dump_as == DumpAs::Xci ? "Backing up game card" : dump_as == DumpAs::Nup ? "Backing up game card into a NUP file" : "Backing up game card, unpacked");
     const Extract::Progress p = Extract::Look();
     const double part = p.total ? std::min(1.0, static_cast<double>(p.done) / static_cast<double>(p.total)) : 0.0;
     int ty = y + 96 + 46;
@@ -14136,7 +14271,7 @@ void App::DrawUnpack(Canvas& c) {
     }
     font.Draw(c, x + 34, ty, said, 17, kColTextDim);
     ty += 30;
-    font.Draw(c, x + 34, ty, font.TruncateFront(unpack_into + ((dumping && dump_xci) || loose_job == 3 ? "" : "/"), 15, w - 68), 15, kColTextDim);
+    font.Draw(c, x + 34, ty, font.TruncateFront(unpack_into + ((dumping && dump_as != DumpAs::Folder) || loose_job == 3 ? "" : "/"), 15, w - 68), 15, kColTextDim);
     if (loose_job != 2 && loose_job != 4) {
         DrawHints(c, {{"B", "Cancel"}});
     }

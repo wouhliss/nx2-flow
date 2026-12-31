@@ -146,8 +146,14 @@ jobs:
             - The log of a game with loose files says what the card takes to find a file by its name, in a large folder and a small one,
               and to read at scattered places of an open file (`[probe]` lines).
             - **Start > Make a NUP file**, in the options of an unpacked game (a `romfs/` folder or a `romfs.bin`): puts the game, its
-              update and its DLC into one uncompressed NUP file. Files the update replaces are kept once, every file is read back and
+              update and its DLC into one NUP file. Files the update replaces are kept once, every file is read back and
               checked, and the folder is deleted only if you say so afterward.
+            - A NUP file can be made uncompressed (the fastest to load), with LZ4, or with Zstandard (the smallest, and slower to load).
+              A file that hardly shrinks is kept as it is.
+            - **Start > Unpack to romfs.bin**, in the options of a NUP game: the other way, a folder with one `romfs.bin`. The NUP file is
+              deleted only if you say so afterward.
+            - **Settings > Library > Back up a game card** can save the game straight into a NUP file, compressed or not, or into a
+              folder with one `romfs.bin`, beside the XCI file. Not its DLC, which only the XCI file has.
             - Deleting loose files or an unpacked folder shows how many files are deleted so far.
             - The game's log says how long the start took, up to the first picture.
             - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in

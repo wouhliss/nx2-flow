@@ -27,7 +27,7 @@
 
 namespace Flow {
 
-inline constexpr const char* kVersion = "0.9.3-beta.11";
+inline constexpr const char* kVersion = "0.9.3-beta.12";
 
 /// What was pressed since the last frame (a direction held repeats: the caller sees to it).
 struct Input {
@@ -134,7 +134,7 @@ private:
     /// A question put to the user over whatever is on screen, and what a yes does (and X, when it has a third answer).
     enum class Ask { None, OpenAdvanced, DeleteSlot, MakeSlot, LeaveTransfer, LaunchWarning, Unpack, SmallSave, StopUnpack, Told, CardOut,
                      Enlarge, UseLoaderSaves, DeleteDups, DeleteMarked, DeleteMarkedSure, Bits, BitsSure, Services, Dump, Exit, ProgressOff, LeftGame,
-                     DeleteFile, DeleteFileSure, Cut, Join, JoinLoose, DeleteLoose, MakeNup, DeleteFolder, UsbSpeed, OverlaySure,
+                     DeleteFile, DeleteFileSure, Cut, Join, JoinLoose, DeleteLoose, PackNup, DeleteFolder, UnpackNup, DeleteNup, UsbSpeed, OverlaySure,
                      RestoreBackup, DeleteBackup, RestoreAside, NoCompat, StandInOn, StandInOff, DeleteNro, UngroupFolder,
                      HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure };
 
@@ -198,10 +198,17 @@ private:
     void AskDeleteLoose();
     void BeginLoose(const Game& game, bool remove);
     void AskMakeNup(const Game& game);
+    void AskPackNup(bool card, const std::string& first = {});
+    void BeginPackNup(Extract::NupPack pack);
+    void AskUnpackNup(const Game& game);
+    void AskDeleteNup();
+    void SelectPath(const std::string& path);
     void AskDeleteFolder(const Game& game);
     void BeginFolderNup(const Game& game, bool remove);
     void FinishLoose(const Extract::Progress& p);
-    void BeginDump(bool layered);
+    /// What the game card is saved as: its image, an unpacked folder (romfs.bin), or a NUP file.
+    enum class DumpAs { Xci, Folder, Nup };
+    void BeginDump(DumpAs as);
     struct AskHit {
         int x0, y0, x1, y1;
         char key; // 'a', 'x' or 'b'
@@ -233,7 +240,10 @@ private:
     void SoundsFor(const SoundState& before, const Input& in);
     void ApplySound();
     bool dumping{};      // What Mode::Unpack shows is the game card's backup.
-    bool dump_xci{};     // ...into an XCI file (else a game folder).
+    DumpAs dump_as{};    // ...and what it is saved as.
+    Extract::NupPack nup_pack{}; // How the NUP file being made is compressed.
+    bool pack_card{};            // (Ask::PackNup: of the game card, not of an unpacked game)
+    bool unpack_ask_delete{};    // A NUP file unpacked from its game's options: whether to delete it is asked afterward.
     void DrawUnpack(SwitchFrontend::Ui::Canvas& c);
     void LookAtDonors();
     void UpdatePickGame(const Input& in);
@@ -703,6 +713,7 @@ private:
     Ask ask{Ask::None};
     std::string ask_title, ask_text, ask_yes, ask_no;
     std::string ask_x; // A third answer, X: empty when there is none.
+    std::string ask_y; // A fourth, Y (never with ask_x_is_y).
     bool ask_x_is_y{}; // That answer is on Y instead (a deletion asked from a screen whose own answer was X: not by pressing twice).
     bool ask_warning{};
     std::string ask_name; // The slot it is about.

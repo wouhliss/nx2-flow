@@ -30,7 +30,7 @@ endif
 
 TARGET   := nx2-flow
 TITLE    := nx2-flow
-VERSION  := 0.9.3-beta.11
+VERSION  := 0.9.3-beta.12
 OUT      := out
 SOURCES  := app covers diagnostics images library nup transfer nup_health extract compat_extract main_switch gpu style sound parts usb_switch pc_switch media plugins standin banner ctr
 # The rules for a NUP file kept in parts are the game loader's own header: one place for both.
@@ -301,12 +301,14 @@ initest:
 
 # How NSP and XCI files are found, told apart and put together (game, update, DLC), by the menu and then by the game loader, on a
 # pretend card of encrypted files made with made-up keys (needs Python's cryptography package).
-nspscantest: $(PREVIEW_ZSTD)
+# (the menu's whole zstd: extract.cpp makes NUP files too)
+SCAN_ZSTD := $(foreach z,$(ZSTD_C),$(OUT)/preview/zstd/$(z).o)
+nspscantest: $(SCAN_ZSTD)
 	mkdir -p $(OUT)/preview
 	rm -rf $(OUT)/preview/nsp_card
 	$(PYTHON) tools/make_nsp_card.py $(OUT)/preview/nsp_card
 	$(HOSTCC) -O2 -w -I$(PARTS) -c preview/pc_switch/aes_pc.c -o $(OUT)/preview/aes_pc.o
-	$(HOSTCXX) -std=gnu++20 -O2 -Wall -pthread -Ipreview/pc_switch -Isource -I$(PARTS) -I$(ZSTD) preview/nsp_scan_test.cpp source/extract.cpp source/library.cpp source/nup.cpp source/images.cpp $(OUT)/preview/aes_pc.o $(PREVIEW_ZSTD) -o $(OUT)/preview/nsp_scan_test$(EXE)
+	$(HOSTCXX) -std=gnu++20 -O2 -Wall -pthread -Ipreview/pc_switch -Isource -I$(PARTS) -I$(ZSTD) preview/nsp_scan_test.cpp source/extract.cpp source/library.cpp source/nup.cpp source/images.cpp $(OUT)/preview/aes_pc.o $(SCAN_ZSTD) -o $(OUT)/preview/nsp_scan_test$(EXE)
 	$(HOSTCC) -O2 -w -I$(PARTS) -I../loader/tests '-DNX2_BESIDE_ROOT="$(OUT)/preview/nsp_card/nx2-flow"' ../loader/tests/nsp_beside_test.c -o $(OUT)/preview/nsp_beside_test$(EXE)
 	$(OUT)/preview/nsp_scan_test$(EXE) $(OUT)/preview/nsp_card
 	$(OUT)/preview/nsp_beside_test$(EXE) $(OUT)/preview/nsp_card
