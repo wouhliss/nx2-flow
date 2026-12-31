@@ -333,6 +333,45 @@ static u32 next_definition(const char *name) {
 }
 #endif
 
+// ---------------------------------------------------------------- the console's settings for the game
+// A Switch 2 has settings for particular Switch 1 games, which its code for them (nnCompat, before this module in memory) reads
+// through what the process is started with: a page whose word at +8 leads to a list, with four words of flags at its +0xB8
+// (graphics, movie, audio, the rest). They are the ones of the title the process is started as: a game in place of another title
+// has that title's, and not its own. nx2-flow reads the game's own from the console and writes them after the mark below; they are
+// added to the title's here, in nnosInitialize, which gets the page: called by nnCompat's own, before any of its code reads them.
+// (What closes Super Mario Galaxy of 3D All-Stars in place of another title, as SeedSwap found: its issue 28.)
+__attribute__((used)) volatile struct {
+    char magic[16];
+    u64 words[4];
+} rom32_words = {"NX2ROM32-WORDS1", {0, 0, 0, 0}};
+static u32 words_state;       // 0: nnosInitialize not called here; 1: added; 2: the page isn't as known; 3: it can't be written; 4: none to add
+static u32 words_were[4][2];  // (the title's, as they were)
+#ifndef ROM32_HOST_TEST
+// adds the game's words to the page's list; what became of it (words_state)
+static u32 words_add(u32 page) {
+    u32 any = 0, base, size, perm;
+    for (u32 k = 0; k < 4; k++) any |= (u32)rom32_words.words[k] | (u32)(rom32_words.words[k] >> 32);
+    if (!any) return 4;
+    if (!page || (page & 7) || !query_region(page, &base, &size, &perm)) return 2;
+    if ((perm & 3) != 3) return 3;
+    const u32 *p = (const u32 *)page;
+    // (0x1000 bytes, one argument, then the list's address, in the same page)
+    if (base + size - page < 0x1000 || p[0] != 0x1000 || p[1] != 1 || p[3] || (p[2] & 7) || p[2] < page + 16 || p[2] - page > 0x1000 - 0xD8) return 2;
+    u32 *w = (u32 *)(p[2] + 0xB8);
+    for (u32 k = 0; k < 4; k++) {
+        const u64 v = rom32_words.words[k];
+        words_were[k][0] = w[2 * k], words_were[k][1] = w[2 * k + 1];
+        w[2 * k] |= (u32)v, w[2 * k + 1] |= (u32)(v >> 32);
+    }
+    return 1;
+}
+__attribute__((visibility("default"))) u32 nnosInitialize(u32 thread, u32 page, u32 c, u32 d) {
+    words_state = words_add(page);
+    u32 (*const real)(u32, u32, u32, u32) = (u32 (*)(u32, u32, u32, u32))next_definition("nnosInitialize");
+    return real ? real(thread, page, c, d) : 0;
+}
+#endif
+
 // ---------------------------------------------------------------- the log (on the card), once the card is open
 static u32 log_file;
 static u64 log_at;
@@ -510,6 +549,17 @@ static int card_open(u32 h, u32 root) {
 #endif
     say("[rom32] the card is open (%x: 1 in the game's domain, 2 through kaiHEN; session %x, object %x)\n", card_how, card_session,
         card_sd);
+    static const char *const became[] = {
+        "[rom32] the console's settings for the game: not given, its start didn't pass by here\n",
+        "[rom32] the console's settings for the game: added to the title's\n",
+        "[rom32] the console's settings for the game: not given, what the process is started with isn't as known\n",
+        "[rom32] the console's settings for the game: not given, the title's can't be written\n",
+        "[rom32] the console's settings for the game: none to add\n"};
+    say(became[words_state], 0, 0, 0);
+    if (words_state == 1)
+        for (u32 k = 0; k < 4; k++)
+            if (rom32_words.words[k])
+                say("[rom32]   setting %x: the game's %x, the title's %x (low halves)\n", k, (u32)rom32_words.words[k], words_were[k][0]);
     trace_start();
     return 1;
 #endif

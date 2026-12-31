@@ -160,6 +160,10 @@ jobs:
             - A NUP game's page says whether it is compressed, how, and how much smaller that makes it.
             - With **Detailed log** on, `/nx2-flow/rom32-log.txt` says what a 32-bit game asks of its SDK, up to where it ends. Super
               Mario 3D All-Stars still doesn't start: this is to find out why. The overlay, which can't draw over it, is left out.
+            - A 32-bit game started in place of another title is given the console's own settings for it, which a Switch 2 keeps for
+              particular Switch 1 games, and not only that title's. SeedSwap found that Super Mario Galaxy (3D All-Stars) closes
+              without them. Not tried with nx2-flow on a console yet: `/nx2-flow/rom32-log.txt` says whether they were given.
+            - A game's `layered-log.txt` always names the services that the donor doesn't allow it, also after **Start anyway**.
             - The game's log says how long the start took, up to the first picture.
             - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in
               `/nx2-flow/cache/icons.txt`: send that file with a report.

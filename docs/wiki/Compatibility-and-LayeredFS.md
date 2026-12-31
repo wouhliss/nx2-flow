@@ -136,6 +136,9 @@ The console knows the running game as the donor. So:
   read that title's `main.npdm`: it makes the title start as a 32-bit one. A title whose `main.npdm` can't be read may be chosen
   by hand, after two warnings: if it is 64-bit, the game closes with an error as it starts. With an older kaiHEN, a 32-bit game
   needs its own installed copy or a title known to be 32-bit.
+- **The console's settings for the game.** A Switch 2 keeps settings for particular Switch 1 games, and gives a process those of the
+  title it is started as. A 32-bit game in place of another title is given its own too, by its 32-bit module (`layered-log.txt` says
+  which ones, `rom32-log.txt` whether they were taken). It needs **Service stand-in** on, unless the game is prepared.
 - **Which one.** A game's options (**X**) > **In place of**:
   - *Automatic*: the title the homebrew menu was opened over when it fits, else another that can start now, the game's own
     installed copy last. A title whose save is large enough is preferred.

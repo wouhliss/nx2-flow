@@ -17,7 +17,7 @@
 #   make clean
 
 # The PC programs and their tests build with the PC's compiler; only the console program needs devkitPro.
-HOST_GOALS := clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest kindtest savetest nspscantest font stylecheck
+HOST_GOALS := clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest compattest kindtest savetest nspscantest font stylecheck
 ifeq ($(strip $(DEVKITPRO)),)
 ifneq ($(filter-out $(HOST_GOALS),$(or $(MAKECMDGOALS),all)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
@@ -30,7 +30,7 @@ endif
 
 TARGET   := nx2-flow
 TITLE    := nx2-flow
-VERSION  := 0.9.3-beta.13
+VERSION  := 0.9.3-beta.14
 OUT      := out
 SOURCES  := app covers diagnostics images library nup transfer nup_health extract compat_extract main_switch gpu style sound parts usb_switch pc_switch media plugins standin banner ctr
 # The rules for a NUP file kept in parts are the game loader's own header: one place for both.
@@ -179,7 +179,7 @@ $(OUT)/zstd/%.o: $(ZSTD)/%.c
 HOSTCXX  ?= g++
 PYTHON   ?= python
 
-.PHONY: all clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest font stylecheck kindtest savetest plugintest bannertest nspscantest
+.PHONY: all clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest compattest font stylecheck kindtest savetest plugintest bannertest nspscantest
 all: $(OUT)/$(TARGET).nro
 
 # The test of the table of contents is built with the address and undefined-behaviour sanitizers, as the C side of the loader
@@ -298,6 +298,12 @@ initest:
 	mkdir -p $(OUT)/preview
 	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Wextra -Isource preview/kaihen_ini_test.cpp -o $(OUT)/preview/kaihen_ini_test$(EXE)
 	$(OUT)/preview/kaihen_ini_test$(EXE)
+
+# The console's list of settings for Switch 1 games (source/lfs/compat_info.h).
+compattest:
+	mkdir -p $(OUT)/preview
+	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Wextra $(SANITIZE) -Isource preview/compat_info_test.cpp -o $(OUT)/preview/compat_info_test$(EXE)
+	$(OUT)/preview/compat_info_test$(EXE)
 
 # How NSP and XCI files are found, told apart and put together (game, update, DLC), by the menu and then by the game loader, on a
 # pretend card of encrypted files made with made-up keys (needs Python's cryptography package).

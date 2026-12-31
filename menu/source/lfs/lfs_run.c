@@ -10,6 +10,7 @@
 //      game's own saves from the card put in their place;
 //   5. the system is asked to start the donor: kaiHEN serves the game's code and files in its place.
 // What it did is in <nx2-flow's folder of the game>/layered-log.txt; what putting back did, in sdmc:/nx2-flow/layered-restore.txt.
+#include "compat_info.h"
 #include "kaihen_ini.h"
 #include "lfs_core.h"
 #include "lfs_donor.h"
@@ -1186,6 +1187,49 @@ static int paths_in(const char *at, int image, int loose) {
     return 1;
 }
 
+// The console's own settings for a 32-bit game in place of another title (compat_info.h), read from its system data; the 32-bit
+// module adds them to the title's as the game starts. 1 when there are some; what was found is said in the log, once a start
+static u64 compat_words[4];
+static int compat_words_said;  // (0: to be read again, at each start)
+static int compat_words_read(void) {
+#ifndef NX2FLOW_SWITCH1
+    if (compat_words_said) return compat_words_said == 2;
+    compat_words_said = 1;
+    memset(compat_words, 0, sizeof compat_words);
+    FsStorage st;
+    s64 size = 0;
+    Result rc = fsOpenDataStorageByDataId(&st, COMPAT_INFO_DATA, NcmStorageId_BuiltInSystem);
+    if (R_FAILED(rc)) {
+        say("the console's settings for Switch 1 games can't be opened (%x): the game runs with the title's\n", rc);
+        return 0;
+    }
+    rc = fsStorageGetSize(&st, &size);
+    u8 *d = R_SUCCEEDED(rc) && size > 0 && size <= 16 << 20 ? malloc((size_t)size) : NULL;
+    if (d) rc = fsStorageRead(&st, 0, d, (u64)size);
+    fsStorageClose(&st);
+    size_t n = 0;
+    const char *json = d && R_SUCCEEDED(rc) ? compat_info_file(d, (size_t)size, &n) : NULL;
+    if (!json) say("the console's settings for Switch 1 games can't be read (%x, %lld bytes): the game runs with the title's\n", rc, (long long)size);
+    else {
+        const char *why;
+        const CompatWords w = compat_info_find(json, n, G->title, G->title & ~0xFFull, G->version, &why);
+        if (why) say("the console's settings for Switch 1 games: %s: the game runs with the title's\n", why);
+        else if (!w.found) say("the console has no settings of its own for this game (version %lld)\n", G->version);
+        else {
+            memcpy(compat_words, w.words, sizeof compat_words);
+            if (w.words[0] | w.words[1] | w.words[2] | w.words[3]) compat_words_said = 2;
+            say("the console's settings for this game (%016llx, version %lld, up to %lld): graphics %llx, movie %llx, audio %llx, other %llx%s\n",
+                (unsigned long long)w.id, G->version, (long long)w.limit, (unsigned long long)w.words[0], (unsigned long long)w.words[1],
+                (unsigned long long)w.words[2], (unsigned long long)w.words[3], compat_words_said == 2 ? ": given to it by its 32-bit module" : ": none");
+        }
+    }
+    free(d);
+    return compat_words_said == 2;
+#else
+    return 0;
+#endif
+}
+
 // The 32-bit module built into the menu (loader/rom32, menu/source/rom32_nso.S), with the folder of the game's saves on the card
 // written into it (after its mark NX2ROM32-SAVES1: 0x200 bytes, the path as fsp-srv takes it, without "sdmc:"), or none: the
 // game's saves are then the title's. Its size in *size; NULL if the mark isn't found or the path doesn't fit
@@ -1213,6 +1257,13 @@ static const unsigned char *rom32_image(const char *saves, size_t *size) {
         if (memcmp(m + k, stars_mark, 16)) continue;
         const u32 on = (G->title & ~0xFull) == 0x010049900F546000ull;
         memcpy(m + k + 16, &on, 4);
+        break;
+    }
+    // (the console's settings for the game, which the title's process hasn't)
+    static const char words_mark[16] = "NX2ROM32-WORDS1";
+    for (size_t k = 0; G && k + 16 + 32 <= *size; k++) {
+        if (memcmp(m + k, words_mark, 16)) continue;
+        if (compat_words_read()) memcpy(m + k + 16, compat_words, 32);
         break;
     }
     // (the game's Detailed log: its calls of its SDK are written to rom32-log.txt as they are first made)
@@ -1726,9 +1777,10 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
                                : "saves on the card: off (the game's options): swapped with the title's, as before\n");
             if (sv) mkdirs_for(sv), mkdir(sv, 0777);
             if (sv && !is_dir(sv)) say("saves: %s couldn't be made: swapped with the title's instead\n", sv), sv = NULL;
-            if (sv && rom32_in(at, sv)) {
-                saves_on_card = 1;
-                say("saves: served by the 32-bit module from %s (the title's own are left as they are)\n", sv);
+            // (without saves of its own to serve it is still put in, when the console has settings for the game)
+            if ((sv || compat_words_read()) && rom32_in(at, sv)) {
+                saves_on_card = sv != NULL;
+                if (sv) say("saves: served by the 32-bit module from %s (the title's own are left as they are)\n", sv);
             }
             else if (sv) say("saves: the 32-bit module isn't in: swapped with the title's instead\n");
         }
@@ -2072,6 +2124,7 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
 
 int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     G = g;
+    compat_words_said = 0;
     msg[0] = 0;
     char path[300];
     mkdir(g->data, 0777);
@@ -2152,9 +2205,12 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     missing_svc[0] = 0;
     if (0) {  // (Atmosphère: the game runs with the services its own main.npdm allows)
 #else
-    if (!g->installed && !g->svc_ok && game_services_missing(donor, missing_svc, sizeof missing_svc)) {
+    const int refused = g->installed ? 0 : game_services_missing(donor, missing_svc, sizeof missing_svc);
+    if (!g->installed)
+        say(refused ? "services the game uses that %016llx doesn't allow: %s\n" : "services the game uses: %016llx allows them all, or they aren't known%s\n",
+            (unsigned long long)donor, missing_svc);
+    if (refused && !g->svc_ok) {
 #endif
-        say("services the game uses that %016llx doesn't allow: %s\n", (unsigned long long)donor, missing_svc);
         snprintf(msg, size, "%s lacks permissions for services used by this game: %s. The game may close with an error if it calls a "
                  "refused service.", dname, missing_svc);
         nsExit();
