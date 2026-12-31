@@ -273,6 +273,14 @@ bool StartNsp(const std::string&, const std::string&, const std::string&, const 
     error = "not on a PC";
     return false;
 }
+bool StartJoin(const std::vector<std::string>&, std::string& error) {
+    error = "not on a PC";
+    return false;
+}
+bool StartDeleteLoose(const std::vector<std::string>&, std::string& error) {
+    error = "not on a PC";
+    return false;
+}
 bool CanPrepare(const std::string&, const std::string&) {
     return false;
 }

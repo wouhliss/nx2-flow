@@ -176,6 +176,9 @@ bool IsGameFolder(const std::string& card_path);
 /// Whether the update `other` is newer than `had` (paths of the card; `had` empty: none yet): by the version in their names
 /// ("[v131072]"), else the later by name.
 bool NewerUpdate(const std::string& had, const std::string& other);
+/// An unpacked game's folders with loose files (romfs/): its own, its update's and, with `addons`, its add-on content's. `unjoined`:
+/// those with no romfs.bin, else those that have one besides.
+std::vector<std::string> LooseFolders(const Game& game, bool unjoined, bool addons = false);
 /// The size of a game folder's romfs.bin (a path of the card): one file, or a folder of parts (romfs.bin/00, 01, ..., as kaiHEN
 /// reads them: up to the first that isn't there). 0 when there is none.
 std::uint64_t RomfsBytes(const std::string& card_path);

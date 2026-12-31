@@ -27,7 +27,7 @@
 
 namespace Flow {
 
-inline constexpr const char* kVersion = "0.9.3-beta.9";
+inline constexpr const char* kVersion = "0.9.3-beta.10";
 
 /// What was pressed since the last frame (a direction held repeats: the caller sees to it).
 struct Input {
@@ -134,7 +134,7 @@ private:
     /// A question put to the user over whatever is on screen, and what a yes does (and X, when it has a third answer).
     enum class Ask { None, OpenAdvanced, DeleteSlot, MakeSlot, LeaveTransfer, LaunchWarning, Unpack, SmallSave, StopUnpack, Told, CardOut,
                      Enlarge, UseLoaderSaves, DeleteDups, DeleteMarked, DeleteMarkedSure, Bits, BitsSure, Services, Dump, Exit, ProgressOff, LeftGame,
-                     DeleteFile, DeleteFileSure, Cut, Join, UsbSpeed, OverlaySure,
+                     DeleteFile, DeleteFileSure, Cut, Join, JoinLoose, DeleteLoose, UsbSpeed, OverlaySure,
                      RestoreBackup, DeleteBackup, RestoreAside, NoCompat, StandInOn, StandInOff, DeleteNro, UngroupFolder,
                      HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure };
 
@@ -194,6 +194,10 @@ private:
     void BeginUnpack();
     void UpdateUnpack(const Input& in);
     void FinishUnpack(const Extract::Progress& p);
+    /// An unpacked game's loose files joined into one romfs.bin, or (remove) deleted once they are.
+    void AskDeleteLoose();
+    void BeginLoose(const Game& game, bool remove);
+    void FinishLoose(const Extract::Progress& p);
     void BeginDump(bool layered);
     struct AskHit {
         int x0, y0, x1, y1;
@@ -766,6 +770,7 @@ private:
     // A game being unpacked: a copy of it as it was listed, and the folder made of it.
     Game unpacking;
     std::string unpack_into;
+    int loose_job{}; // (Mode::Unpack for loose files instead: 1 joined, 2 deleted)
     float unpack_since{};
     // A game card's dump of several games: which one is unpacked (0: not chosen yet), how many it has, and the list to choose from.
     std::uint64_t unpack_want{};
