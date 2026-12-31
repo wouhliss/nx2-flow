@@ -567,14 +567,18 @@ std::vector<std::string> FolderDataDirs(const std::string& card_path) {
         }
     };
     inside(card_path, false, 0);
-    // (only up from a folder named as a part of a game: above any other is the folder of all the games)
+    // (only up from a folder named as a part of a game, to one that has a "base": above any other is the folder of all the games,
+    // "Whole Update" there being a game of its own)
     std::string at = card_path;
     for (int up = 0; up < 2 && at.rfind('/') != std::string::npos && at.rfind('/') != 0; ++up) {
         const std::string name = at.substr(at.rfind('/') + 1);
         at.resize(at.rfind('/'));
         if (BaseNamed(name) || UpdateNamed(name)) {
-            dirs.push_back(at);
-            inside(at, true, 0);
+            const std::vector<std::string> beside = ListFolders(at);
+            if (std::any_of(beside.begin(), beside.end(), BaseNamed)) {
+                dirs.push_back(at);
+                inside(at, true, 0);
+            }
             break;
         }
     }
