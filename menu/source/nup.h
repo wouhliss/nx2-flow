@@ -114,6 +114,9 @@ private:
 /// Undoes a NUP's Zstandard (codec 1): set by the menu, which has it; without it only files kept as they are, are read.
 using UnpackFn = bool (*)(const std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out);
 void SetUnpack(UnpackFn unpack);
+/// How a container's files are kept, in a few words: "not compressed", "compressed (Zstandard), 38% smaller". Empty when its list of
+/// files can't be read. Only that list is read, in pieces: never a file's bytes.
+std::string Packing(const std::vector<Part>& parts);
 /// What a container holds, in a few lines, for a game that shows no icon: its packages, each one's facts (number, size, first
 /// bytes), and those of its files that are named as control data is.
 std::string Describe(const std::vector<Part>& parts);

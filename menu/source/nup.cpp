@@ -470,6 +470,51 @@ bool NamelessPart(const std::string& name) {
     return nup_part_name(name.c_str(), &as) != 0 && as.kind == NUP_PART_BARE;
 }
 
+std::string Packing(const std::vector<Part>& parts) {
+    Bytes f{parts};
+    u8 head[0x80], toc_head[0x30];
+    if (!f.Open() || !f.ReadAt(0, head, sizeof head) || std::memcmp(head, "NUP\x01", 4) != 0) {
+        return {};
+    }
+    const u64 toc_at = Rd64(head + 8), toc_size = Rd64(head + 16);
+    const u32 count = Rd32(head + 0x48);
+    Nx2NupLayout l;
+    if (toc_size < sizeof toc_head || !f.ReadAt(toc_at, toc_head, sizeof toc_head) || nx2_nup_layout(toc_head, toc_size, count, &l) != 0) {
+        return {};
+    }
+    u64 whole = 0, kept = 0, packed = 0; // (bytes: of the files, as the container keeps them; and of those that are compressed)
+    bool zstd = false, lz4 = false, other = false;
+    std::vector<u8> piece(0x50 * 512);
+    for (u64 k = 0; k < l.nfiles;) {
+        const u64 n = std::min<u64>(l.nfiles - k, 512);
+        if (!f.ReadAt(toc_at + l.files_at + 0x50 * k, piece.data(), static_cast<std::size_t>(n * 0x50))) {
+            return {};
+        }
+        for (u64 j = 0; j < n; ++j) {
+            const u8* e = piece.data() + 0x50 * j;
+            const u64 size = Rd64(e + 8);
+            const int codec = e[0x40];
+            whole += size;
+            kept += codec ? Rd64(e + 0x18) : size;
+            packed += codec ? size : 0;
+            zstd = zstd || codec == 1;
+            lz4 = lz4 || codec == 2;
+            other = other || codec > 2;
+        }
+        k += n;
+    }
+    if (!zstd && !lz4 && !other) {
+        return "not compressed";
+    }
+    std::string how = zstd && lz4 ? "Zstandard and LZ4" : zstd ? "Zstandard" : lz4 ? "LZ4" : "unknown method";
+    // (by the bytes: a few small files compressed in a container of others kept as they are is told so)
+    std::string text = (packed < whole / 2 ? "partly compressed (" : "compressed (") + how + ")";
+    if (const u64 percent = whole && kept < whole ? static_cast<u64>(static_cast<double>(whole - kept) * 100.0 / static_cast<double>(whole)) : 0; percent) {
+        text += ", " + std::to_string(percent) + "% smaller";
+    }
+    return text;
+}
+
 bool Read(const std::string& path, Info& out, std::string& error) {
     return Read(std::vector<Part>{{path, 0}}, out, error);
 }

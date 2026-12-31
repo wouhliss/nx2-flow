@@ -412,7 +412,8 @@ int lfs_put_back(char *msg, size_t size) {
     struct stat started;
     if (!stat(FLOW_STATE, &started)) {
         char record[160];
-        static char more[6000];
+        static char more[20000];
+        erpt_names = 1;
         const int fault = erpt_last(record, sizeof record, more, sizeof more, (s64)started.st_mtime, 0, 0);
         if (fault > 0) {
             say("the console's newest record of a program's fault since that start: %s\n", record);
@@ -1190,7 +1191,7 @@ static int paths_in(const char *at, int image, int loose) {
 // game's saves are then the title's. Its size in *size; NULL if the mark isn't found or the path doesn't fit
 extern const unsigned char kRom32Nso[], kRom32NsoEnd[];
 static const unsigned char *rom32_image(const char *saves, size_t *size) {
-    static unsigned char m[0x10000];
+    static unsigned char m[0x20000];
     *size = (size_t)(kRom32NsoEnd - kRom32Nso);
     if (*size > sizeof m) return NULL;
     memcpy(m, kRom32Nso, *size);
@@ -1214,6 +1215,17 @@ static const unsigned char *rom32_image(const char *saves, size_t *size) {
         memcpy(m + k + 16, &on, 4);
         break;
     }
+    // (the game's Detailed log: its calls of its SDK are written to rom32-log.txt as they are first made)
+    static const char trace_mark[16] = "NX2ROM32-TRACE1";
+    for (size_t k = 0; G && G->data && k + 16 + 4 <= *size; k++) {
+        if (memcmp(m + k, trace_mark, 16)) continue;
+        char debug[400];
+        snprintf(debug, sizeof debug, "%s/debug", G->data);
+        const u32 on = access(debug, F_OK) == 0;
+        memcpy(m + k + 16, &on, 4);
+        if (on) say("the game's calls of its SDK: written to sdmc:/nx2-flow/rom32-log.txt (its Detailed log is on)\n");
+        break;
+    }
     static const char magic[16] = "NX2ROM32-SAVES1";
     for (size_t k = 0; k + 16 + 0x200 <= *size; k++) {
         if (memcmp(m + k, magic, 16)) continue;
@@ -1229,7 +1241,7 @@ static const unsigned char *rom32_image(const char *saves, size_t *size) {
 // saves, saves, or none), so a menu with a newer module needs no new preparing
 static void rom32_refresh(const char *exefs, const char *saves) {
     static const char mark[] = "/nx2-flow/rom32.map";  // (a string only the module has)
-    static unsigned char was[0x10000];
+    static unsigned char was[0x20000];
     size_t size;
     const unsigned char *image = rom32_image(saves, &size);
     if (!image) {
@@ -1727,7 +1739,9 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
 #endif
     // (a 32-bit game's overlay: the 32-bit module ovl32, on both consoles; the game loader's own overlay can't reach a 32-bit game)
     if (G->kind == 4 && is_dir(ex)) {
-        if (G->overlay) ovl32_in(at);
+        // (Super Mario 3D All-Stars' games draw with Vulkan, and the module only draws over NVN: it would be of no use in them)
+        if ((G->title & ~0xFull) == 0x010049900F546000ull) ovl32_out(at), say("the overlay: left out (this game draws with Vulkan, which it can't draw over)\n");
+        else if (G->overlay) ovl32_in(at);
         else ovl32_out(at), say("the overlay: off (the game's options)\n");
     }
     // (nx2-layered's name filter stand-in: when the game's folder has ngc-sdk.nso (nx2-layered's install makes it: the game's sdk

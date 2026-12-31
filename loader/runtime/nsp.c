@@ -1503,8 +1503,39 @@ static void aoc_name(const char *name, int dir, void *ctx) {
     (void)dir;
 }
 static u64 id_in_name(const char *s);
+// the folders in an add-on's that are named by its version, as an update's are ("dlc/<its title id>/0/": a report, 2026-12-31): the
+// newest that has files is the add-on's (the menu's rule, library.cpp, AddonFiles)
+typedef struct {
+    u64 below, newest;
+    int any;
+} AocVersion;
+static void aoc_version(const char *name, int dir, void *ctx) {
+    AocVersion *v = ctx;
+    const size_t len = strlen(name);
+    if (!len || len > 10 || strspn(name, "0123456789") != len) return;
+    const u64 n = strtoull(name, NULL, 10);
+    if (n >= v->below || (v->any && n < v->newest)) return;
+    v->newest = n, v->any = 1;
+    (void)dir;
+}
+static int folder_addon_here(const char *at, int file, u64 id, const char *name);
 // one add-on: its folder's romfs.bin or, loose, its romfs/ (file: the RomFS itself, Kanso's). -1: there is neither
 static int folder_addon(const char *at, int file, u64 id, const char *name) {
+    if (!folder_addon_here(at, file, id, name)) return 0;
+    AocVersion v = {~0ull, 0, 0};
+    for (int k = 0; !file && k < 32; k++) {
+        v.any = 0;
+        if (list_folder(at, aoc_version, &v) < 0 || !v.any) break;
+        char p[1100];
+        if (snprintf(p, sizeof p, "%s/%llu", at, (unsigned long long)v.newest) < (int)sizeof p && !folder_addon_here(p, 0, id, name)) {
+            nx2_log("[folder] the add-on %x: its files are in %s\n", id, p);
+            return 0;
+        }
+        v.below = v.newest;
+    }
+    return -1;
+}
+static int folder_addon_here(const char *at, int file, u64 id, const char *name) {
     char p[1100];
     snprintf(p, sizeof p, file ? "%s" : "%s/romfs.bin", at);
     NspFile *f = &files[nfiles_open];
