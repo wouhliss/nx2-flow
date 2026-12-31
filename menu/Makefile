@@ -17,7 +17,7 @@
 #   make clean
 
 # The PC programs and their tests build with the PC's compiler; only the console program needs devkitPro.
-HOST_GOALS := clean preview nettest partstest splittest nacptest copytest diagtest healthtest lz4btest nuptoctest initest kindtest savetest nspscantest font stylecheck
+HOST_GOALS := clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest kindtest savetest nspscantest font stylecheck
 ifeq ($(strip $(DEVKITPRO)),)
 ifneq ($(filter-out $(HOST_GOALS),$(or $(MAKECMDGOALS),all)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
@@ -178,7 +178,7 @@ $(OUT)/zstd/%.o: $(ZSTD)/%.c
 HOSTCXX  ?= g++
 PYTHON   ?= python
 
-.PHONY: all clean preview nettest partstest splittest nacptest copytest diagtest healthtest lz4btest nuptoctest initest font stylecheck kindtest savetest plugintest bannertest nspscantest
+.PHONY: all clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest font stylecheck kindtest savetest plugintest bannertest nspscantest
 all: $(OUT)/$(TARGET).nro
 
 # The test of the table of contents is built with the address and undefined-behaviour sanitizers, as the C side of the loader
@@ -248,6 +248,14 @@ splittest:
 nacptest:
 	mkdir -p $(OUT)/preview
 	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Isource -I$(PARTS) preview/nacp_test.cpp source/nup.cpp source/images.cpp -o $(OUT)/preview/nacp_test$(EXE)
+
+# The names and icons of games whose files have none, on a pretend card, with a pretend network.
+namestest:
+	mkdir -p $(OUT)/preview
+	$(HOSTCXX) -std=gnu++20 -O2 -Wall -pthread -Isource -I$(PARTS) preview/names_test.cpp source/covers.cpp source/library.cpp source/nup.cpp source/images.cpp -o $(OUT)/preview/names_test$(EXE)
+	rm -rf $(OUT)/preview/names_card && mkdir -p $(OUT)/preview/names_card
+	$(PYTHON) -c "from PIL import Image; import sys; [Image.effect_noise(s, 60).save(p) for s, p in (((512, 512), sys.argv[1]), ((512, 300), sys.argv[2]))]" $(OUT)/preview/square.jpg $(OUT)/preview/wide.jpg
+	$(OUT)/preview/names_test$(EXE) $(OUT)/preview/names_card $(OUT)/preview/square.jpg $(OUT)/preview/wide.jpg
 
 # Host unit tests for atomic CopyFolder staging and write-error rollback.
 copytest:

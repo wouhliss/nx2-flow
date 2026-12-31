@@ -111,6 +111,15 @@ private:
     Impl* impl;
 };
 
+/// The name (and publisher) of the game with this title id, for one whose files don't say it: an unpacked game's folder, or a NUP
+/// file of the older kind, with no control data (known_titles.h). A Switch 2 Edition's own id (04..001) finds its game's.
+/// False, and nothing changed, when it isn't in the list.
+bool KnownTitle(std::uint64_t title_id, std::string& title, std::string& publisher);
+/// That list's size: a word for what was read with it, read again when a later menu's list is longer.
+std::size_t KnownTitles();
+/// The title id a game's shop entry goes by: its own, or for a Switch 2 Edition's (04..001) its Switch game's (01..000).
+std::uint64_t ListedId(std::uint64_t title_id);
+
 /// Extracts title, publisher (the first language that has one) and display version from a
 /// control.nacp blob, filling only fields that are currently empty. Supports uncompressed
 /// format 0 and Horizon OS 21.0.0+ raw-DEFLATE compressed format 1.

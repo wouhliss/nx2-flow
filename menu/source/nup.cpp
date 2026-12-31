@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "nup.h"
+#include "known_titles.h"
 #include "stb_image.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <mutex>
 
@@ -226,6 +228,28 @@ void FromNacp(const std::vector<u8>& nacp, std::string& title, std::string& publ
         const std::size_t vl = strnlen(reinterpret_cast<const char*>(nacp.data() + 0x3060), 0x10);
         version.assign(reinterpret_cast<const char*>(nacp.data() + 0x3060), vl);
     }
+}
+
+u64 ListedId(u64 title_id) {
+    return (title_id >> 56) == 0x04 && (title_id & 0xFFF) == 1 ? (title_id & 0x00FFFFFFFFFFF000ull) | 0x01ull << 56 : title_id;
+}
+
+bool KnownTitle(u64 title_id, std::string& title, std::string& publisher) {
+    const u64 id = ListedId(title_id);
+    const auto* it = std::lower_bound(std::begin(kKnownTitles), std::end(kKnownTitles), id,
+                                      [](const KnownTitleRow& row, u64 wanted) { return row.id < wanted; });
+    if (it == std::end(kKnownTitles) || it->id != id) {
+        return false;
+    }
+    title = it->title;
+    if (*it->publisher) {
+        publisher = it->publisher;
+    }
+    return true;
+}
+
+std::size_t KnownTitles() {
+    return std::size(kKnownTitles);
 }
 
 int Entry(const std::string& dir, const std::string& name, bool is_folder, Found& out) {
@@ -495,6 +519,17 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
     // (an update's title id is the game's with 0x800 added: the game's is what a game is known by)
     out.title_id = nx2_resolve_title_id(base_title, update_title, npdm_pid);
     out.version = newest->version;
+    // (its name: its control data's, else the list's by its title id, and only then the container's own text, which the tool
+    // that made it may have taken from a file's name, "Game [0400...]")
+    for (const Package* pk : {newest, base}) {
+        if (const auto* nacp = fact(*pk, kNacp); nacp && out.title.empty()) {
+            std::string version;
+            FromNacp(*nacp, out.title, out.publisher, version);
+        }
+    }
+    if (out.title.empty()) {
+        KnownTitle(out.title_id, out.title, out.publisher);
+    }
     for (const Package* pk : {newest, base}) {
         if (out.display_version.empty()) {
             if (const auto* v = fact(*pk, kDisplayVersion)) {
