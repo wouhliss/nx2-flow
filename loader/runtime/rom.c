@@ -90,8 +90,24 @@ static void image_whole(Image *im) {
     else
         nx2_log("[rom] the image is whole by its own header (%u MB)\n", end >> 20);
 }
+u32 nx2_fs_root, nx2_fs_lane[NX2_FS_LANES], nx2_fs_lanes, nx2_fs_lanes_used;
+// (on the program's own thread, before the game has any: fs_raw.h)
+static void nx2_fs_lanes_open(void) {
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd || !sd->s.session || !sd->s.object_id) return;  // (not a domain: its files have sessions of their own)
+    u32 n = 0;
+    while (n < NX2_FS_LANES) {
+        Handle h = 0;
+        if (R_FAILED(cmifCloneCurrentObject(sd->s.session, &h)) || !h) break;
+        nx2_fs_lane[n++] = h;
+    }
+    nx2_fs_root = sd->s.session;
+    __atomic_store_n(&nx2_fs_lanes, n, __ATOMIC_RELEASE);
+    nx2_log("[rom] the card: %u requests at a time\n", (u64)n + 1);
+}
 static void mods_start(void);
 void nx2_rom_open(void) {
+    nx2_fs_lanes_open();
 #ifdef NX2_LOADER
     images[0].ok = 1, images[0].size = (s64)nx2_game_rom_size(), images[0].parts = 0;
     const u32 aocs = nx2_game_aoc_count();

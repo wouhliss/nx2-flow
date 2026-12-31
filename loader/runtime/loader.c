@@ -1009,7 +1009,8 @@ static void watch(void *arg) {
         const int running = RUNNING_ONLY && !nx2_debug && n >= 11 && __atomic_load_n(&nx2_shown, __ATOMIC_RELAXED);
         svcSleepThread(running ? 2000000000ull : RUNNING_ONLY ? (n < 11 ? 1000000000ull : 100000000ull) : n < 6 ? 1000000000ull : n < 12 ? 5000000000ull : 20000000000ull);  // (the first few looks a second apart: a start that stops at once)
 #ifdef __SWITCH2__
-        fflush(stderr), fsync(fileno(stderr));  // (the host's own messages, to the card: gl2.c)
+        if (nx2_debug || n < 11 || n % 10 == 0) fflush(stderr), fsync(fileno(stderr));  // (ten looks a second at a start: not a write to the card at each)
+        // (the host's own messages, to the card: gl2.c)
         // (For a game the system closes with no word: <folder>/pause holds a look's number and, after it, which of the game's
         // threads are stopped there for good, "all" or a range "from-to" (0 the main thread). Closed all the same, the cause isn't
         // in those threads.)
@@ -1178,11 +1179,11 @@ static u64 compat_start_made(void) {
 
 // rtld's __rtld_start_app
 void nx2_start(u32 main_thread) {
-    // (Each line is on the card before its caller goes on: the last ones before a fault are the ones a report needs. A game whose
-    // start depends on how long its threads take can be told not to wait, game.cfg's logwait=off: with the card busy a line
-    // holds its thread up to half a second. Never with a diagnostic log on.)
+    // (Each line on the card before its caller goes on, so that the last ones before a fault are there: with the detailed log, or
+    // another diagnostic one, or game.cfg's logwait=on. Without them the lines of the last 50 ms may be missing; but each held its
+    // thread some 5 ms, half a second at most with the card busy, and every game's start has a thousand: 2026-12-31)
     if (!nx2_log_behind || nx2_debug || nx2_ipclog || nx2_trace_on || nx2_tracein_count) nx2_log_wait(1);
-    else nx2_log("[game] game.cfg logwait=off: the game's threads don't wait for the log\n");
+
     // what a module asks rtld for by name at run time (nn::ro::LookupSymbol, lazy binding)
     u64 (**look)(const char *) = nx2_symbol("_ZN2nn2ro6detail34g_pLookupGlobalAutoFunctionPointerE");
     if (look) *look = lookup;

@@ -64,6 +64,11 @@ jobs:
           gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/bootcache_test loader/tests/bootcache_test.c
           /tmp/bootcache_test
 
+      - name: Test the loose files kept open for several threads
+        run: |
+          gcc -g -O1 -Wall -Wextra -fsanitize=thread -pthread -o /tmp/openfiles_test loader/tests/openfiles_test.c
+          /tmp/openfiles_test
+
   host-tests-sanitized:
     name: Host tests (address + undefined sanitizers)
     runs-on: ubuntu-latest

@@ -63,7 +63,6 @@ typedef struct {
     int remote;  // (a file of remote.c's: its number + 1)
 #endif
     u64 size;
-    u32 lock;
 } NspFile;
 #define AOC_MAX 128
 static NspFile files[2 + AOC_MAX];  // (0 the game's, 1 its update's, then the add-on content's NSPs)
@@ -120,7 +119,7 @@ static u32 file_read(NspFile *f, u64 at, void *to, u64 size) {
     return pc_read(&f->pc, at, to, size);
 #else
     if (f->remote) return nx2_remote_read(f->remote - 1, at, to, size);
-    return nx2_fs_read_parts(f->parts, f->nparts, &f->lock, at, to, size);
+    return nx2_fs_read_parts(f->parts, f->nparts, NULL, at, to, size);
 #endif
 }
 
@@ -1818,6 +1817,8 @@ u32 nx2_nsp_read(u64 at, void *to, u64 size) {
         return 0;
     }
     if (id >= nstreams) return 0x2EE202u;
+    // (a file read as it is, an unpacked game's romfs.bin, shares nothing: its reads go on together)
+    if (streams[id]->plain && !streams[id]->packed) return sec_data(streams[id], off, to, size) ? 0x2EE202u : 0;
     nx2_spin_lock(&read_lock);
     const int rc = sec_logical(streams[id], off, to, size);
     nx2_spin_unlock(&read_lock);

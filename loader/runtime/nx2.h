@@ -201,7 +201,7 @@ void nx2_ipc_answer(u8 *message, u32 result, const u8 *raw, u32 raw_size, u32 ob
 // console's own in theirs). %s %x %X (64 bit) %u %d %p %c only. A thread of the port's writes it to <folder>/log.txt.
 void nx2_log(const char *fmt, ...);
 void nx2_log_start(void);
-extern int nx2_log_behind;  // (game.cfg logwait=off)
+extern int nx2_log_behind;  // (1: they don't wait for the log, as without game.cfg logwait=on)
 void nx2_log_wait(int on);  // 1: every line is on the card before nx2_log returns
 void nx2_log_settle(void);  // (waits, half a second at most, until all that was logged is on the card: from any thread)
 void nx2_log_soon(const char *fmt, ...);  // (nx2_log, without that wait: for lines by the thousand)
