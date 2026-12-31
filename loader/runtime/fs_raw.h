@@ -19,7 +19,22 @@
 #ifndef NX2_FS_RAW_TEST
 #include <switch.h>
 static inline u8 *nx2_fs_tls(void) { return (u8 *)armGetTls(); }
-static inline u32 nx2_fs_send_sync(u32 handle) { return (u32)svcSendSyncRequest(handle); }
+// A session answers one request at a time: with the card's one session for all of a game's threads, a game that asks for several
+// files at once got them one after another, where the SDK on its own console has several sessions for them. So the loader has a
+// few more made of that one (rom.c, nx2_fs_lanes_open): the objects of a session are those of its clones too, and a request goes
+// on whichever is free, or on the session itself, where it waits its turn.
+#define NX2_FS_LANES 3
+extern u32 nx2_fs_root, nx2_fs_lane[NX2_FS_LANES], nx2_fs_lanes, nx2_fs_lanes_used;  // (rom.c; used: a bit each)
+static inline u32 nx2_fs_send_sync(u32 handle) {
+    if (handle == nx2_fs_root && nx2_fs_lanes)
+        for (u32 k = 0; k < nx2_fs_lanes; k++) {
+            if (__atomic_fetch_or(&nx2_fs_lanes_used, 1u << k, __ATOMIC_ACQUIRE) >> k & 1u) continue;
+            const u32 rc = (u32)svcSendSyncRequest(nx2_fs_lane[k]);
+            __atomic_fetch_and(&nx2_fs_lanes_used, ~(1u << k), __ATOMIC_RELEASE);
+            return rc;
+        }
+    return (u32)svcSendSyncRequest(handle);
+}
 static inline void nx2_fs_close_handle(u32 handle) { (void)svcCloseHandle(handle); }
 static inline void nx2_fs_sleep(s64 ns) { (void)svcSleepThread(ns); }
 #else

@@ -47,7 +47,7 @@ s64 nx2_zbic_to_zstd(const u8 *data, u64 size, u8 *out, u64 room);  // zbic.c
 char nx2_game_id[17] = "unknown";
 char nx2_game_display_version[16];
 char nx2_game_language[8];  // game.cfg's "language": a console language code (it, es-419...) the game is told to use; empty: not set
-int nx2_log_behind;         // game.cfg's logwait=off: the game's threads don't wait for their lines to be on the card
+int nx2_log_behind = 1;     // the game's threads don't wait for their lines to be on the card (game.cfg's logwait=on: they do)
 u64 nx2_game_title_id;
 char nx2_mods_code[NX2_MODS_MAX][FS_MAX_PATH];
 unsigned nx2_mods_codes;
@@ -133,7 +133,6 @@ static struct {
     int nsp;     // (an NSP read in place, nsp.c: its table made in memory, its reads there)
     int remote;  // (a file of a USB drive or a PC: remote.c's number for it + 1)
 } nup;
-static u32 nup_lock;
 int nx2_nsp_named(const char *path);
 int nx2_nsp_build(const char *path, const char *keys_path, u8 **toc, u64 *toc_size, u32 *npackages, u64 *size);
 int nx2_folder_named(const char *path);
@@ -149,7 +148,7 @@ static u32 nup_read(u64 at, void *to, u64 size) {
         if (at > nup.size || size > nup.size - at) return 0x2EE202u;
         return nx2_remote_read(nup.remote - 1, at, to, size);
     }
-    return nx2_fs_read_parts(nup.parts, nup.nparts, &nup_lock, at, to, size);
+    return nx2_fs_read_parts(nup.parts, nup.nparts, NULL, at, to, size);
 }
 static Nx2Lz4bCache lz4b_cache;
 static u32 lz4b_nup_read(void *ctx, u64 at, void *to, u64 size) {
@@ -1262,16 +1261,15 @@ u64 nx2_game_aoc_size(u32 which) { return which + 1 < rom_count ? roms[which + 1
 // The card's files that are laid over the game's, a few kept open: the one read longest ago is closed for the next.
 // (32: a game that loads with several threads goes back and forth between more files than the 6 kept before, and each opened
 // again is looked for by name in a folder of thousands.)
-#define OPEN 32
-static u64 loose_opens, loose_open_ticks, loose_bytes, loose_read_ticks;
-static struct {
-    FsFile file;
-    u64 at, age;
-    u32 rom;  // (which image's file: its path is in that one's loose[])
-    int open;
-} kept[OPEN];
-static u64 kept_clock;
-static u32 kept_lock;
+static u64 loose_opens, loose_open_ticks, loose_bytes, loose_read_ticks;  // (the times of threads that go on together are added up)
+static u32 loose_open(u32 rom, u64 at, FsFile *file);
+#define OF_FILE FsFile
+#define OF_OPEN(rom, at, file) loose_open(rom, at, file)
+#define OF_CLOSE(file) nx2_fs_file_close(file)
+#define OF_SLEEP(ns) svcSleepThread(ns)
+#include "openfiles.h"
+static OpenFiles kept;
+static u32 boot_lock;  // (what is noted for the start's cache, below)
 
 // What the start opens of the loose files, kept in one file for the next (bootcache.h). boot_on: the file is there and is this
 // game's; else boot_noting: what is opened is noted, and boot_main, below, copies it when the game has settled.
@@ -1283,7 +1281,7 @@ static struct {
 static volatile int boot_on, boot_noting;
 static BootEntry boot_seen[BOOT_FILES];
 static u32 boot_seen_count;
-static u64 boot_seen_bytes, boot_key, boot_paths, boot_reads, boot_from;  // (boot_paths: the game's own paths end there: a mod's come after)
+static u64 boot_seen_bytes, boot_key, boot_paths, boot_reads;  // (boot_paths: the game's own paths end there: a mod's come after)
 
 // (all: the file's whole size)
 static u32 loose_read(u32 rom, u64 which, u64 all, u64 offset, u8 *to, u64 size) {
@@ -1301,42 +1299,41 @@ static u32 loose_read(u32 rom, u64 which, u64 all, u64 offset, u8 *to, u64 size)
             return 0;
         }  // (not read there: from the file itself, below)
     }
-    nx2_fs_lock(&kept_lock);
-    int slot = -1, oldest = -1;
-    for (int k = 0; k < OPEN; k++)
-        if (kept[k].open && kept[k].rom == rom && kept[k].at == which) slot = k;
-    for (int k = 0; k < OPEN && slot < 0; k++)
-        if (!kept[k].open) {
-            oldest = k;
-            break;
-        } else if (oldest < 0 || kept[k].age < kept[oldest].age) {
-            oldest = k;
-        }
-    u32 rc = 0;
-    if (slot < 0) {
-        slot = oldest;
-        if (kept[slot].open) nx2_fs_file_close(&kept[slot].file), kept[slot].open = 0;
-        const u64 began = armGetSystemTick();
-        rc = nup.sd && rom < NX2_ROM_IMAGES && roms[rom].loose ? nx2_fs_open_file(nup.sd, roms[rom].loose + which, FsOpenMode_Read, &kept[slot].file) : 0x2EE202u;
-        if (!rc) kept[slot].open = 1, kept[slot].at = which, kept[slot].rom = rom;
-        loose_open_ticks += armGetSystemTick() - began;
-        if (!rc && !rom && boot_noting && which < boot_paths) boot_note(boot_seen, &boot_seen_count, &boot_seen_bytes, which, all);
-        if (++loose_opens % 1000 == 0 && loose_opens <= 40000)
-            nx2_log_soon("[rom] loose files: %u opened on the card so far, in %u ms; %u MB read from them, in %u ms\n", loose_opens,
-                         armTicksToNs(loose_open_ticks) / 1000000, loose_bytes >> 20, armTicksToNs(loose_read_ticks) / 1000000);
+    int slot, opened;
+    u32 rc = of_acquire(&kept, rom, which, &slot, &opened);
+    if (opened && !rc && !rom && boot_noting && which < boot_paths) {
+        nx2_fs_lock(&boot_lock);
+        if (boot_noting) boot_note(boot_seen, &boot_seen_count, &boot_seen_bytes, which, all);
+        nx2_fs_unlock(&boot_lock);
     }
+    if (rc) return rc;
     u64 done = 0;
     const u64 read_began = armGetSystemTick();
     while (!rc && done < size) {
         const u64 take = (size - done) < (4u << 20) ? (size - done) : (4u << 20);
         u64 got = 0;
-        rc = nx2_fs_file_read(&kept[slot].file, (s64)(offset + done), to + done, take, &got);
+        rc = nx2_fs_file_read(&kept.slot[slot].file, (s64)(offset + done), to + done, take, &got);
         if (!rc && got != take) rc = 0x2EE202u;
         done += take;
     }
-    loose_read_ticks += armGetSystemTick() - read_began, loose_bytes += done;
-    if (!rc) kept[slot].age = ++kept_clock;
-    nx2_fs_unlock(&kept_lock);
+    of_release(&kept, slot);
+    __atomic_fetch_add(&loose_read_ticks, armGetSystemTick() - read_began, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&loose_bytes, done, __ATOMIC_RELAXED);
+    return rc;
+}
+static u32 loose_open(u32 rom, u64 at, FsFile *file) {
+    if (!nup.sd || rom >= NX2_ROM_IMAGES || !roms[rom].loose) return 0x2EE202u;
+    const u64 began = armGetSystemTick();
+    const u32 rc = nx2_fs_open_file(nup.sd, roms[rom].loose + at, FsOpenMode_Read, file);
+    const u64 took = armGetSystemTick() - began, ticks = __atomic_add_fetch(&loose_open_ticks, took, __ATOMIC_RELAXED);
+    const u64 n = __atomic_add_fetch(&loose_opens, 1, __ATOMIC_RELAXED);
+    // (which files take long to open: whether it is those of the folders with the most names)
+    static u32 said;
+    if (armTicksToNs(took) >= 20000000 && __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 40)
+        nx2_log_soon("[rom] %s took %u ms to open\n", roms[rom].loose + at, armTicksToNs(took) / 1000000);
+    if (n % 1000 == 0 && n <= 40000)
+        nx2_log_soon("[rom] loose files: %u opened on the card so far, in %u ms; %u MB read from them, in %u ms\n", n, armTicksToNs(ticks) / 1000000,
+                     loose_bytes >> 20, armTicksToNs(loose_read_ticks) / 1000000);
     return rc;
 }
 
@@ -1444,11 +1441,11 @@ static void boot_main(void *arg) {
         }
         if (boot_noting) {
             // (settled: 15 seconds with no new file opened; or 5 minutes, or as many as are kept)
-            nx2_fs_lock(&kept_lock);
+            nx2_fs_lock(&boot_lock);
             quiet = opens == boot_seen_count ? quiet + 1 : 0, opens = boot_seen_count;
             const int now = (opens >= 64 && quiet >= 15) || seconds >= 300 || opens == BOOT_FILES;
             if (now) boot_noting = 0;
-            nx2_fs_unlock(&kept_lock);
+            nx2_fs_unlock(&boot_lock);
             if (now && opens >= 64) boot_write(sd);
         } else if (said) {
             break;
@@ -1484,9 +1481,18 @@ static struct {
 } unpacked[UNPACKED];
 static u64 unpacked_room = 192ull << 20, unpacked_total, unpacked_clock;
 static u32 unpacked_lock, asking_lock;
-static volatile u32 asked_rom, asked_file = NONE, asked_state, asked_rc;  // (state: 0 nothing asked, 1 asked, 2 done)
-static Thread unpacker;
-static int unpacker_up;
+// (several at work, on cores of their own: a game that loads with several threads asks for as many files at once, and one thread
+// unpacked them one after another. What they have in hand is held to UNPACK_HAND together, but for a file larger than that alone.)
+#define UNPACKERS 3
+#define UNPACK_HAND (64ull << 20)
+static struct {
+    volatile u32 rom, file, state, rc;  // (state: 0 free, 1 asked, 2 done)
+    ZSTD_DCtx *z;
+    u8 *piece;
+    Thread thread;
+} unpackers[UNPACKERS];
+static u32 unpackers_up;
+static u64 unpack_hand;  // (the bytes being unpacked now, under unpacked_lock)
 static void take(u32 *lock) {
     nx2_spin_lock(lock);
 }
@@ -1510,17 +1516,25 @@ static void room_said(const char *when) {
 #undef heapGetFreeSize
 #undef heapGetTotalSize
 
-static void unpack_one(u32 rom_idx, u32 file) {
+static u32 unpack_one(u32 me, u32 rom_idx, u32 file) {
     const u64 began = armGetSystemTick();
     const Ent *e = &roms[rom_idx].files[file];
     const u64 kept_size = e->at2;
     u8 *out = NULL;
     u32 rc = 0, let_go = 0;
     const char *why = "";
+    for (;;) {  // (its turn, when the others have much in hand)
+        take(&unpacked_lock);
+        const int go = !unpack_hand || unpack_hand + e->size <= UNPACK_HAND;
+        if (go) unpack_hand += e->size;
+        give(&unpacked_lock);
+        if (go) break;
+        svcSleepThread(300000);
+    }
     // room for it: the ones read longest ago go, down to none (a file larger than all the room there is still has its turn)
     for (int tries = 0; !out && tries <= UNPACKED; tries++) {
         take(&unpacked_lock);
-        while (unpacked_total + e->size > unpacked_room || tries) {
+        while (unpacked_total + unpack_hand > unpacked_room || tries) {
             int oldest = -1;
             for (int k = 0; k < UNPACKED; k++)
                 if (unpacked[k].file != NONE && !unpacked[k].held && (oldest < 0 || unpacked[k].age < unpacked[oldest].age)) oldest = k;
@@ -1536,10 +1550,10 @@ static void unpack_one(u32 rom_idx, u32 file) {
     // The packed bytes are read a piece at a time and unpacked straight into the file's own memory: a film of 65 MB, read whole
     // and then unpacked, asked for twice its size at once, and a game was ended for want of it (log, 2026-11-25).
     enum { PIECE = 1 << 20 };
-    static ZSTD_DCtx *z;
-    static u8 *piece;
-    if (!z) z = ZSTD_createDCtx();
-    if (!piece) piece = malloc(PIECE);
+    if (!unpackers[me].z) unpackers[me].z = ZSTD_createDCtx();
+    if (!unpackers[me].piece) unpackers[me].piece = malloc(PIECE);
+    ZSTD_DCtx *const z = unpackers[me].z;
+    u8 *const piece = unpackers[me].piece;
     if (!rc && (!z || !piece)) rc = 0x2EE202, why = "no memory for the decoder";
     if (!rc) {
         ZSTD_DCtx_reset(z, ZSTD_reset_session_only);
@@ -1564,8 +1578,9 @@ static void unpack_one(u32 rom_idx, u32 file) {
         }
         if (!rc && (left || to.pos != e->size)) rc = 0x2EE202, why = "its bytes end early (damaged)";
     }
+    take(&unpacked_lock);
+    unpack_hand -= e->size;
     if (!rc) {
-        take(&unpacked_lock);
         int place = -1;
         for (int k = 0; k < UNPACKED && place < 0; k++)
             if (unpacked[k].file == NONE) place = k;
@@ -1576,8 +1591,8 @@ static void unpack_one(u32 rom_idx, u32 file) {
         }
         if (place >= 0) unpacked[place].rom = rom_idx, unpacked[place].file = file, unpacked[place].bytes = out, unpacked[place].size = e->size, unpacked[place].age = ++unpacked_clock, unpacked[place].held = 0, unpacked_total += e->size;
         else rc = 0x2EE202, why = "every unpacked file is being read";
-        give(&unpacked_lock);
     }
+    give(&unpacked_lock);
     if (rc) {
         nx2_big_free(out);
         static u32 said;
@@ -1585,18 +1600,36 @@ static void unpack_one(u32 rom_idx, u32 file) {
         if (said++ < 8) nx2_log("[game] a file kept packed in the NUP file couldn't be unpacked (%u KB to %u KB): %s; %u others were let go for it, %u MB of them are kept\n",
                                 kept_size >> 10, e->size >> 10, why, (u64)let_go, unpacked_total >> 20);
     }
-    unpacked_ticks += armGetSystemTick() - began, unpacked_bytes += e->size, unpacked_count++;
-    asked_rc = rc;
+    __atomic_fetch_add(&unpacked_ticks, armGetSystemTick() - began, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&unpacked_bytes, e->size, __ATOMIC_RELAXED), __atomic_fetch_add(&unpacked_count, 1, __ATOMIC_RELAXED);
+    return rc;
 }
 static void unpacker_main(void *arg) {
-    (void)arg;
+    const u32 me = (u32)(uintptr_t)arg;
     for (;;) {
-        if (__atomic_load_n(&asked_state, __ATOMIC_ACQUIRE) == 1) {
-            unpack_one(asked_rom, asked_file);
-            __atomic_store_n(&asked_state, 2, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&unpackers[me].state, __ATOMIC_ACQUIRE) == 1) {
+            unpackers[me].rc = unpack_one(me, unpackers[me].rom, unpackers[me].file);
+            __atomic_store_n(&unpackers[me].state, 2, __ATOMIC_RELEASE);
         } else {
             svcSleepThread(300000);
         }
+    }
+}
+// (each begun on another of the process's cores, and free to go to any of them)
+static void unpackers_start(void) {
+    u64 cores = 0;
+    svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    int core = 0;
+    for (u32 k = 0; k < UNPACKERS; k++) {
+        for (int n = 0; cores && n < 64; n++) {
+            core = (core + 1) & 63;
+            if (cores >> core & 1) break;
+        }
+        Thread *t = &unpackers[unpackers_up].thread;
+        if (R_FAILED(threadCreate(t, unpacker_main, (void *)(uintptr_t)unpackers_up, NULL, 0x40000, 0x2C, cores ? core : -2))) continue;
+        if (cores) svcSetThreadCoreMask(t->handle, core, (u32)cores);
+        if (R_SUCCEEDED(threadStart(t))) unpackers_up++;
+        else threadClose(t);
     }
 }
 static u32 packed_read(u32 rom_idx, u32 file, u64 offset, u8 *to, u64 size) {
@@ -1615,21 +1648,29 @@ static u32 packed_read(u32 rom_idx, u32 file, u64 offset, u8 *to, u64 size) {
             give(&unpacked_lock);
             return inside ? 0 : 0x2EE202;
         }
-        if (!unpacker_up) return 0x2EE202;
-        take(&asking_lock);  // (one file asked for at a time; another thread may have asked for this one meanwhile: looked for again above)
+        if (!unpackers_up) return 0x2EE202;
+        // (another thread may have asked for this one meanwhile: it is waited for, and looked for again above)
+        int mine = -1, theirs = -1, there = 0;
+        take(&asking_lock);
         take(&unpacked_lock);
-        int there = 0;
         for (int k = 0; k < UNPACKED && !there; k++) there = unpacked[k].file == file && unpacked[k].rom == rom_idx;
         give(&unpacked_lock);
-        u32 rc = 0;
-        if (!there) {
-            asked_rom = rom_idx, asked_file = file;
-            __atomic_store_n(&asked_state, 1, __ATOMIC_RELEASE);
-            while (__atomic_load_n(&asked_state, __ATOMIC_ACQUIRE) != 2) svcSleepThread(100000);
-            rc = asked_rc;
-            __atomic_store_n(&asked_state, 0, __ATOMIC_RELEASE);
+        for (u32 k = 0; k < unpackers_up && !there; k++)
+            if (!unpackers[k].state) mine = mine < 0 ? (int)k : mine;
+            else if (unpackers[k].file == file && unpackers[k].rom == rom_idx) theirs = (int)k;
+        if (!there && theirs < 0 && mine >= 0) {
+            unpackers[mine].rom = rom_idx, unpackers[mine].file = file;
+            __atomic_store_n(&unpackers[mine].state, 1, __ATOMIC_RELEASE);
         }
         give(&asking_lock);
+        if (there) continue;
+        if (theirs >= 0 || mine < 0) {
+            svcSleepThread(100000), round--;
+            continue;
+        }
+        while (__atomic_load_n(&unpackers[mine].state, __ATOMIC_ACQUIRE) != 2) svcSleepThread(100000);
+        const u32 rc = unpackers[mine].rc;
+        __atomic_store_n(&unpackers[mine].state, 0, __ATOMIC_RELEASE);
         if (rc) return rc;
     }
     return 0x2EE202;
@@ -2446,7 +2487,7 @@ int nx2_game_open(const char *path) {
         svcGetThreadId(&nx2_wide_main, CUR_THREAD_HANDLE);
         nx2_wide_ok = nx2_compat && (allowed & 0x3f) == 0x3f;
         setting("logwait", said, sizeof said);
-        nx2_log_behind = !strcmp(said, "off");
+        nx2_log_behind = strcmp(said, "on") != 0;
         setting("cores", said, sizeof said);
         if (!strcmp(said, "wide")) {
             nx2_wide = nx2_wide_ok;
@@ -2762,9 +2803,9 @@ int nx2_game_open(const char *path) {
                 else if (roms[i].files[k].kind == 3) lz4b_files++;
             }
         for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE;
-        if (packed && R_SUCCEEDED(threadCreate(&unpacker, unpacker_main, NULL, NULL, 0x40000, 0x2C, -2)) && R_SUCCEEDED(threadStart(&unpacker))) unpacker_up = 1;
+        if (packed) unpackers_start();
         if (packed) nx2_log("[game] %u of them are kept packed in the NUP file: each is unpacked whole when it is first read%s\n", (u64)packed,
-                            unpacker_up ? "" : " (the thread for it couldn't be started: they can't be read)");
+                            unpackers_up ? "" : " (the thread for it couldn't be started: they can't be read)");
         if (lz4b_files) {
             const u64 pool_sz = nx2_lz4b_pool_size();
             u8 *pool = nx2_big_alloc(pool_sz, 1);
