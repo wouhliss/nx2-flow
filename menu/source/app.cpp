@@ -3655,6 +3655,11 @@ Platform::LayeredStart App::LayeredFor(const Game& game) const {
     s.ovl_counter = Value(cfg, "fps") == "on";
     s.ovl_keys = CombosText(overlay_combos);
     s.console_mode = Value(cfg, "mode") == "handheld" ? 1 : Value(cfg, "mode") == "docked" ? 2 : 0;
+    // (a prepared or unpacked game: the update's number is its NSP's, listed with it)
+    s.version = game.update_number;
+    for (const Game& dup : game.dups) {
+        s.version = std::max(s.version, dup.update_number);
+    }
     s.noaoc = Value(cfg, "aoc") == "off";  // (game.cfg's aoc=off: the title's add-on content, as before, not the game folder's aoc/)
     s.gpu_mb = static_cast<unsigned>(GpuForced(Value(cfg, "gpu")));  // (the game's options: Graphics memory)
     s.usb_image = game.usb_image, s.usb_code = game.usb_code;

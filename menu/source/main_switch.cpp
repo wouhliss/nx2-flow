@@ -512,6 +512,7 @@ static LfsGame GameOf(const LayeredStart& start) {
     g.ovl_limit = start.ovl_limit;
     g.ovl_boost = start.ovl_boost ? 1 : 0;
     g.ovl_keys = start.ovl_keys.empty() ? nullptr : start.ovl_keys.c_str();
+    g.version = start.version;
     g.console_mode = start.console_mode;
     return g;
 }
