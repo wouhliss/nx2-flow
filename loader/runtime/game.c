@@ -29,6 +29,9 @@
 #include "remote.h"
 #include "spinlock.h"
 #include "lz4b.h"      // (streaming 64 KiB block-compressed LZ4, NUP codec 2)
+static void setting(const char *key, char *to, u64 room);  // (below)
+#include "loose_names.h"
+#include "bootcache.h" // (what a start opens of the loose files, kept in one file for the next)
 #include "nupparts.h"  // (a NUP file kept in parts, for a card that takes no file of 4 GB)
 #include "nup_toc.h"   // (the table of contents held to its own size, before anything is read through it)
 #include "nup_title.h"
@@ -1050,6 +1053,15 @@ static char *loose_add(Rom *r, const char *text, u64 len) {
     return at;
 }
 static u32 lay_failed;  // (folders that couldn't be listed whole, and names left out: said, as the game then lacks files)
+// (A folder is read to its end before the ones in it are: their places in the list of paths are kept meanwhile. Read some hundreds
+// of names at a time: 16, as this was, made ten thousand questions of a game of 158,000 files, and its start waited 10 s here.)
+#define LAY_MANY 512
+static FsDirectoryEntry *lay_entries;  // (LAY_MANY of them, for all folders in turn; let go when the game is open)
+typedef struct {
+    u64 path;  // (where its path is in r->loose)
+    u32 dir;
+} LaySub;
+static u32 lay_foreign;  // (files left out: loose_names.h)
 static int lay_card(Rom *r, FsFileSystem *sd, const char *path, u32 to, int depth) {
     static char open_path[FS_MAX_PATH];
     if (depth > 24) return 0;
@@ -1060,14 +1072,24 @@ static int lay_card(Rom *r, FsFileSystem *sd, const char *path, u32 to, int dept
         if (depth && lay_failed++ < 8) nx2_log("[game] the folder %s couldn't be opened: its files are left out\n", path);
         return depth ? -1 : 1;  // (1: no such folder)
     }
-    static FsDirectoryEntry entries[16];
+    static FsDirectoryEntry few[16];
+    if (!lay_entries) lay_entries = malloc(LAY_MANY * sizeof *lay_entries);
+    FsDirectoryEntry *const entries = lay_entries ? lay_entries : few;
+    const u64 many = lay_entries ? LAY_MANY : 16;
+    const u64 path_len = strlen(path);
+    LaySub *subs = NULL;
+    u32 nsubs = 0, subs_room = 0;
     for (;;) {
         s64 got = 0;
-        const Result listed = fsDirRead(&dir, &got, 16, entries);
+        const Result listed = fsDirRead(&dir, &got, many, entries);
         if (listed && lay_failed++ < 8) nx2_log("[game] the folder %s couldn't be listed to its end (%x): files of it are left out\n", path, (u64)listed);
         if (listed || got <= 0) break;
         for (s64 e = 0; e < got; e++) {
-            const u64 len = strlen(entries[e].name), path_len = strlen(path);
+            const u64 len = strlen(entries[e].name);
+            if (entries[e].type != FsDirEntryType_Dir && loose_name_foreign(entries[e].name)) {
+                lay_foreign++;
+                continue;
+            }
             if (path_len + 1 + len >= FS_MAX_PATH) continue;
             // (the folder Code at the set's top isn't the game's: it holds the mods' code and switches, hook.c)
             if (!depth && entries[e].type == FsDirEntryType_Dir && !strcmp(entries[e].name, "Code")) continue;
@@ -1084,19 +1106,28 @@ static int lay_card(Rom *r, FsFileSystem *sd, const char *path, u32 to, int dept
             const u8 *name = (const u8 *)r->loose + kept_at + path_len + 1;
             if (entries[e].type == FsDirEntryType_Dir) {
                 const u32 mine = dir_under(r, to, name, (u32)len);
-                if (mine != NONE) {
-                    // (this folder's own listing is done before going down: the entries' place is one, shared)
-                    FsDirectoryEntry held[16];
-                    memcpy(held, entries, sizeof held);
-                    lay_card(r, sd, full, mine, depth + 1);
-                    memcpy(entries, held, sizeof held);
+                if (mine == NONE) continue;
+                if (nsubs == subs_room) {
+                    LaySub *more = realloc(subs, (subs_room ? subs_room * 2 : 32) * sizeof *subs);
+                    if (!more) {
+                        if (lay_failed++ < 8) nx2_log("[game] no memory to list the folder %s: its files are left out\n", full);
+                        continue;
+                    }
+                    subs = more, subs_room = subs_room ? subs_room * 2 : 32;
                 }
+                subs[nsubs++] = (LaySub){kept_at, mine};
             } else {
                 file_put(r, to, name, (u32)len, 2, (u64)entries[e].file_size, kept_at, 0);
             }
         }
     }
     fsDirClose(&dir);
+    for (u32 k = 0; k < nsubs; k++) {
+        char full[FS_MAX_PATH];  // (a copy: the list of paths moves as it grows)
+        snprintf(full, sizeof full, "%s", r->loose + subs[k].path);
+        lay_card(r, sd, full, subs[k].dir, depth + 1);
+    }
+    free(subs);
     return 0;
 }
 
@@ -1241,7 +1272,35 @@ static struct {
 } kept[OPEN];
 static u64 kept_clock;
 static u32 kept_lock;
-static u32 loose_read(u32 rom, u64 which, u64 offset, u8 *to, u64 size) {
+
+// What the start opens of the loose files, kept in one file for the next (bootcache.h). boot_on: the file is there and is this
+// game's; else boot_noting: what is opened is noted, and boot_main, below, copies it when the game has settled.
+static struct {
+    FsFile file;
+    BootEntry *list;
+    u32 count;
+} boot;
+static volatile int boot_on, boot_noting;
+static BootEntry boot_seen[BOOT_FILES];
+static u32 boot_seen_count;
+static u64 boot_seen_bytes, boot_key, boot_paths, boot_reads, boot_from;  // (boot_paths: the game's own paths end there: a mod's come after)
+
+// (all: the file's whole size)
+static u32 loose_read(u32 rom, u64 which, u64 all, u64 offset, u8 *to, u64 size) {
+    if (!rom && __atomic_load_n(&boot_on, __ATOMIC_ACQUIRE)) {
+        const BootEntry *b = boot_find(boot.list, boot.count, which, offset, size);
+        u64 done = 0;
+        while (b && done < size) {
+            const u64 take = (size - done) < (4u << 20) ? (size - done) : (4u << 20);
+            u64 got = 0;
+            if (nx2_fs_file_read(&boot.file, (s64)(b->pos + offset + done), to + done, take, &got) || got != take) break;
+            done += take;
+        }
+        if (b && done == size) {
+            __atomic_fetch_add(&boot_reads, 1, __ATOMIC_RELAXED);
+            return 0;
+        }  // (not read there: from the file itself, below)
+    }
     nx2_fs_lock(&kept_lock);
     int slot = -1, oldest = -1;
     for (int k = 0; k < OPEN; k++)
@@ -1261,6 +1320,7 @@ static u32 loose_read(u32 rom, u64 which, u64 offset, u8 *to, u64 size) {
         rc = nup.sd && rom < NX2_ROM_IMAGES && roms[rom].loose ? nx2_fs_open_file(nup.sd, roms[rom].loose + which, FsOpenMode_Read, &kept[slot].file) : 0x2EE202u;
         if (!rc) kept[slot].open = 1, kept[slot].at = which, kept[slot].rom = rom;
         loose_open_ticks += armGetSystemTick() - began;
+        if (!rc && !rom && boot_noting && which < boot_paths) boot_note(boot_seen, &boot_seen_count, &boot_seen_bytes, which, all);
         if (++loose_opens % 1000 == 0 && loose_opens <= 40000)
             nx2_log_soon("[rom] loose files: %u opened on the card so far, in %u ms; %u MB read from them, in %u ms\n", loose_opens,
                          armTicksToNs(loose_open_ticks) / 1000000, loose_bytes >> 20, armTicksToNs(loose_read_ticks) / 1000000);
@@ -1278,6 +1338,138 @@ static u32 loose_read(u32 rom, u64 which, u64 offset, u8 *to, u64 size) {
     if (!rc) kept[slot].age = ++kept_clock;
     nx2_fs_unlock(&kept_lock);
     return rc;
+}
+
+static u64 opened_at, unpacked_count, unpacked_bytes, unpacked_ticks;  // (opened_at: when the loader began to open the game)
+static u64 since_opened(void) { return armTicksToNs(armGetSystemTick() - opened_at) / 1000000; }
+
+// the cache of an earlier start opened, when it is of these very files; else what this start opens is noted
+static void boot_open(FsFileSystem *sd) {
+    char off[8];
+    setting("bootcache", off, sizeof off);
+    if (!strcmp(off, "off")) return;
+    const char *path = nx2_file("boot-cache.bin"), *stale = nx2_file("boot-cache.stale");
+    remove(nx2_file("boot-cache.tmp"));
+    if (!remove(stale)) remove(path), nx2_log("[boot] a file of the game was changed on the card: what was kept of its start is made again\n");
+    BootHead h;
+    s64 size = 0;
+    u64 got = 0;
+    if (!nx2_fs_open_file(sd, path + 5, FsOpenMode_Read, &boot.file)) {
+        const u64 table = R_SUCCEEDED(fsFileGetSize(&boot.file, &size)) && !nx2_fs_file_read(&boot.file, 0, &h, sizeof h, &got) && got == sizeof h &&
+                                  boot_head_ok(&h, boot_key, (u64)size)
+                              ? h.count * sizeof(BootEntry)
+                              : 0;
+        boot.list = table ? malloc(table) : NULL;
+        if (boot.list && !nx2_fs_file_read(&boot.file, sizeof h, boot.list, table, &got) && got == table && boot_entries_ok(boot.list, h.count, h.total)) {
+            boot.count = h.count;
+            nx2_log("[boot] %u files that the game opens as it starts are read from %s (%u MB)\n", (u64)h.count, path, h.total >> 20);
+            __atomic_store_n(&boot_on, 1, __ATOMIC_RELEASE);
+            return;
+        }
+        free(boot.list), boot.list = NULL;
+        nx2_fs_file_close(&boot.file);
+        remove(path);
+        nx2_log("[boot] what was kept of the game's start isn't of these files (the game was changed or updated): it is made again\n");
+    }
+    boot_noting = 1;
+}
+static u64 boot_modified(FsFileSystem *sd, const char *path) {
+    static char p[FS_MAX_PATH];
+    memset(p, 0, sizeof p);
+    strncpy(p, path, sizeof p - 1);
+    FsTimeStampRaw t = {0};
+    return R_SUCCEEDED(fsFsGetFileTimeStampRaw(sd, p, &t)) && t.is_valid ? t.modified : 0;
+}
+static void boot_write(FsFileSystem *sd) {
+    enum { PIECE = 128 << 10 };
+    static char root[FS_MAX_PATH] = "/";
+    const u32 count = boot_seen_count;
+    u64 pos = sizeof(BootHead) + (u64)count * sizeof(BootEntry);
+    for (u32 k = 0; k < count; k++) boot_seen[k].pos = pos, pos += boot_seen[k].size;
+    s64 room = 0;
+    if (R_FAILED(fsFsGetFreeSpace(sd, root, &room)) || room < (s64)(pos + (1ull << 30))) {
+        nx2_log("[boot] the files of the start aren't kept together: less than 1 GB would be left on the card\n");
+        return;
+    }
+    u8 *piece = malloc(PIECE);
+    FILE *f = piece ? fopen(nx2_file("boot-cache.tmp"), "wb") : NULL;
+    int ok = f != NULL;
+    BootHead h = {.key = boot_key, .total = pos, .count = count};
+    ok = ok && fwrite(&h, 1, sizeof h, f) == sizeof h && fwrite(boot_seen, sizeof(BootEntry), count, f) == count;
+    // (a little at a time, with rests: the game is running, and reads from the same card)
+    for (u32 k = 0; ok && k < count; k++) {
+        const char *path = roms[0].loose + boot_seen[k].at;
+        FsFile from;
+        boot_seen[k].modified = boot_modified(sd, path);
+        if (nx2_fs_open_file(sd, path, FsOpenMode_Read, &from)) {
+            ok = 0;
+            break;
+        }
+        for (u64 done = 0; ok && done < boot_seen[k].size;) {
+            const u64 take = boot_seen[k].size - done < PIECE ? boot_seen[k].size - done : PIECE;
+            u64 got = 0;
+            ok = !nx2_fs_file_read(&from, (s64)done, piece, take, &got) && got == take && fwrite(piece, 1, take, f) == take;
+            done += take;
+            svcSleepThread(5000000);
+        }
+        nx2_fs_file_close(&from);
+        svcSleepThread(20000000);
+    }
+    // (its mark last: a file whose writing was cut short has none)
+    memcpy(h.magic, BOOT_MAGIC, 8);
+    ok = ok && !fseek(f, 0, SEEK_SET) && fwrite(&h, 1, sizeof h, f) == sizeof h && fwrite(boot_seen, sizeof(BootEntry), count, f) == count;
+    if (f && fclose(f)) ok = 0;
+    free(piece);
+    char tmp[200];
+    snprintf(tmp, sizeof tmp, "%s", nx2_file("boot-cache.tmp"));
+    ok = ok && !rename(tmp, nx2_file("boot-cache.bin"));
+    if (!ok) remove(tmp);
+    nx2_log(ok ? "[boot] the %u files the game opened as it started (%u MB) are kept together for its next starts\n"
+               : "[boot] the %u files the game opened as it started (%u MB) couldn't be kept together\n", (u64)count, pos >> 20);
+}
+// (a thread of the loader's, behind all of the game's: how long the start took, then the cache made, or looked over)
+static Thread boot_thread;
+static void boot_main(void *arg) {
+    FsFileSystem *sd = arg;
+    u32 opens = 0, quiet = 0, seconds = 0;
+    int said = 0;
+    while (seconds < 600) {
+        for (int k = 0; k < 10 && (said || !nx2_shown); k++) svcSleepThread(100000000);
+        seconds++;
+        if (!said && nx2_shown) {
+            said = 1;
+            nx2_log("[time] the first picture: %u ms after the loader began to open the game; until then %u loose files were opened, in %u ms, %u reads came "
+                    "from boot-cache.bin, and %u packed files (%u MB) were unpacked, in %u ms\n", since_opened(), loose_opens,
+                    armTicksToNs(loose_open_ticks) / 1000000, boot_reads, unpacked_count, unpacked_bytes >> 20, armTicksToNs(unpacked_ticks) / 1000000);
+        }
+        if (boot_noting) {
+            // (settled: 15 seconds with no new file opened; or 5 minutes, or as many as are kept)
+            nx2_fs_lock(&kept_lock);
+            quiet = opens == boot_seen_count ? quiet + 1 : 0, opens = boot_seen_count;
+            const int now = (opens >= 64 && quiet >= 15) || seconds >= 300 || opens == BOOT_FILES;
+            if (now) boot_noting = 0;
+            nx2_fs_unlock(&kept_lock);
+            if (now && opens >= 64) boot_write(sd);
+        } else if (said) {
+            break;
+        }
+    }
+    // (a file changed in place, its size the same, isn't seen by the key: each one's time is looked at, slowly, and the next start
+    // makes the cache again. This start may have read the file as it was.)
+    for (u32 k = 0; boot_on && k < boot.count; k++) {
+        svcSleepThread(200000000);
+        const u64 now = boot.list[k].modified ? boot_modified(sd, roms[0].loose + boot.list[k].at) : 0;
+        if (!now || now == boot.list[k].modified) continue;
+        FILE *mark = fopen(nx2_file("boot-cache.stale"), "wb");
+        if (mark) fclose(mark);
+        nx2_log("[boot] %s was changed since the start's files were kept together: they are made again at the next start\n", roms[0].loose + boot.list[k].at);
+        break;
+    }
+}
+
+// (started as the game is, loader.c: a program that goes back to the homebrew menu before that leaves no thread behind)
+void nx2_boot_watch(void) {
+    if (R_SUCCEEDED(threadCreate(&boot_thread, boot_main, nup.sd, NULL, 0x8000, 0x3B, -2))) threadStart(&boot_thread);
 }
 
 // A file kept packed in the NUP file (one Zstandard frame each): unpacked whole the first time any of it is read, and kept while
@@ -1319,6 +1511,7 @@ static void room_said(const char *when) {
 #undef heapGetTotalSize
 
 static void unpack_one(u32 rom_idx, u32 file) {
+    const u64 began = armGetSystemTick();
     const Ent *e = &roms[rom_idx].files[file];
     const u64 kept_size = e->at2;
     u8 *out = NULL;
@@ -1392,6 +1585,7 @@ static void unpack_one(u32 rom_idx, u32 file) {
         if (said++ < 8) nx2_log("[game] a file kept packed in the NUP file couldn't be unpacked (%u KB to %u KB): %s; %u others were let go for it, %u MB of them are kept\n",
                                 kept_size >> 10, e->size >> 10, why, (u64)let_go, unpacked_total >> 20);
     }
+    unpacked_ticks += armGetSystemTick() - began, unpacked_bytes += e->size, unpacked_count++;
     asked_rc = rc;
 }
 static void unpacker_main(void *arg) {
@@ -1479,7 +1673,7 @@ static u32 rom_image_read(u32 which, u64 offset, u8 *to, u64 size, u64 *got) {
                     if (ms >= 100 && slow++ < 48)
                         nx2_log("[rom] a read of %u KB, %u MB into the NUP file, took %u ms\n", take >> 10, (e->at + (in - e->data)) >> 20, ms);
                 } else if (e->kind == 2) {
-                    rc = loose_read(which, e->at, in - e->data, to, take);
+                    rc = loose_read(which, e->at, e->size, in - e->data, to, take);
                 } else if (e->kind == 3) {
                     rc = nx2_lz4b_read(&lz4b_cache, e->at, e->at2, e->size, in - e->data, to, take);
                 } else {
@@ -1530,7 +1724,7 @@ static u8 *rom_whole(const Ent *e) {
     u8 *out = nx2_big_alloc(e->size, 0);
     u32 rc = out ? 0 : 1;
     if (!rc && e->kind == 0) rc = nup_read(e->at, out, e->size);
-    else if (!rc && e->kind == 2) rc = loose_read(rom_of(e), e->at, 0, out, e->size);
+    else if (!rc && e->kind == 2) rc = loose_read(rom_of(e), e->at, e->size, 0, out, e->size);
     else if (!rc && e->kind == 3) rc = nx2_lz4b_read(&lz4b_cache, e->at, e->at2, e->size, 0, out, e->size);
     else if (!rc) {
         u8 *packed = nx2_big_alloc(e->at2, 0);
@@ -1868,6 +2062,7 @@ int nx2_nup_meta_startup_user_account(const u8 *meta, u64 meta_size, int first_f
 
 // 0: the game of this NUP file is ready to be started: its modules unpacked, its files' image made, its folder there.
 int nx2_game_open(const char *path) {
+    opened_at = armGetSystemTick();
     if (nup_open(path)) return -1;
     // the packages that make the game: its own, then its updates by their versions; and any add-on content (kind 2) by index and version
     u32 layers[16], count = 0;
@@ -2424,6 +2619,11 @@ int nx2_game_open(const char *path) {
         const int code_on = !mods_off && strcmp(said, "off");
         nx2_mods_codes = 0;
         mod_set_count = 0;
+        // (the key of the game's own loose files, before any mod's are laid over them: bootcache.h)
+        boot_paths = roms[0].loose_size, boot_key = boot_mix_bytes(1, roms[0].loose, boot_paths);
+        for (u32 k = 0; k < roms[0].nfiles; k++)
+            if (roms[0].files[k].kind == 2) boot_key = boot_mix(boot_mix(boot_key, roms[0].files[k].at), roms[0].files[k].size);
+        nx2_log("[time] the game's files listed: %u ms after the loader began to open the game\n", since_opened());
         roms[0].replaced = roms[0].added = 0;
         if (mods_off) nx2_log("[mods] game.cfg says mods=off: the game's own files alone, and no code of a mod\n");
         else if (!strcmp(said, "off")) nx2_log("[mods] game.cfg says hooks=off: no code of a mod is loaded\n");
@@ -2576,6 +2776,9 @@ int nx2_game_open(const char *path) {
             nx2_log("[game] %u of them are kept block-compressed (LZ4B): streaming with %u KB cache\n", (u64)lz4b_files, pool_sz >> 10);
         }
     }
+    free(lay_entries), lay_entries = NULL;
+    if (lay_foreign) nx2_log("[game] %u files left in its folders by a computer or a copying program (.listing, .DS_Store...) aren't the game's: left out\n", (u64)lay_foreign);
+    if (boot_paths) boot_open(nup.sd);
     heaps_read();
     for (u32 i = 0; i < rom_count; i++) rom_trim(&roms[i]);
     {  // game.cfg's "save": which of the game's slots of saved data is in use (each a folder of its own; "save" when none is named)
@@ -2627,6 +2830,7 @@ int nx2_game_open(const char *path) {
     }
     room_said("with the game's modules and the table of its files in it");
     read_test();
+    nx2_log("[time] the game opened: %u ms after the loader began to\n", since_opened());
     return 0;
 }
 #endif

@@ -1225,6 +1225,10 @@ void nx2_start(u32 main_thread) {
         }
     }
 #endif
+#ifdef NX2_LOADER
+    extern void nx2_boot_watch(void);  // (game.c: how long the start takes, and what it opens kept for the next)
+    nx2_boot_watch();
+#endif
     {  // (<folder>/nowatch: no looks at all, for a game the looking itself may end)
         FILE *off = fopen(NX2_F("nowatch"), "rb");
         if (off) fclose(off);

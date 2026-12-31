@@ -14,7 +14,7 @@
 // (of a run that ended with no word, for crash.txt: log.c)
 #ifdef __SWITCH2__
 int nx2_erpt_last(char *to, size_t size, char *more, size_t more_size, s64 from, s64 to_time) {
-    return erpt_last(to, size, more, more_size, from, to_time);
+    return erpt_last(to, size, more, more_size, from, to_time, 0);
 }
 #endif
 

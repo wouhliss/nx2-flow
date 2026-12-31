@@ -29,7 +29,7 @@ int main(void) {
     text("FaultAddressRegisterAarch64"), u64_(0x18);
     erpt_fields(b, n, out, sizeof out);
     fputs(out, stdout);
-    assert(!strcmp(out, "  ProgramId: 0x04008E001F098000\n  GeneralRegisterAarch64: 0 94eb123 7\n  FaultAddressRegisterAarch64: 18\n"));
+    assert(!strncmp(out, "  ProgramId: 0x04008E001F098000\n  GeneralRegisterAarch64: 0 94eb123 7\n  FaultAddressRegisterAarch64: 18\n", 104) && strstr(out, "(7 of the report's 7 fields read, "));
     for (unsigned k = 0; k < n; k++) {  // (cut anywhere, or with a byte wrong: read no further than it goes. Of its own memory, for the sanitizers)
         unsigned char *cut = malloc(k ? k : 1);
         memcpy(cut, b, k);

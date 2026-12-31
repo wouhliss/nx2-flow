@@ -413,11 +413,22 @@ int lfs_put_back(char *msg, size_t size) {
     if (!stat(FLOW_STATE, &started)) {
         char record[160];
         static char more[6000];
-        const int fault = erpt_last(record, sizeof record, more, sizeof more, (s64)started.st_mtime, 0);
+        const int fault = erpt_last(record, sizeof record, more, sizeof more, (s64)started.st_mtime, 0, 0);
         if (fault > 0) {
             say("the console's newest record of a program's fault since that start: %s\n", record);
             if (log_file) fputs(more, log_file);
         } else say(fault ? "the console's records of faults couldn't be asked\n" : "the console recorded no fault since that start\n");
+        // (a program the system refuses to make has no fault: its error is of another kind)
+        if (!fault && erpt_last(record, sizeof record, more, sizeof more, (s64)started.st_mtime, 0, 1) > 0) {
+            say("the console's newest record of any error since that start: %s\n", record);
+            if (log_file) fputs(more, log_file);
+        }
+        FILE *hen = fopen("sdmc:/kaihen/layeredfs/status.txt", "r");  // (kaiHEN's own word of the last start it laid files over)
+        if (hen) {
+            char line[200];
+            for (int k = 0; k < 8 && fgets(line, sizeof line, hen); k++) say("kaiHEN's LayeredFS says: %s%s", line, strchr(line, '\n') ? "" : "\n");
+            fclose(hen);
+        }
     }
 #endif
     const int a = flow_put_back();

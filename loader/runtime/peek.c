@@ -52,6 +52,21 @@ static void query_memory(memory_info *info) {  // (what the game is told of memo
                 (u64)info->threads);
 }
 
+// (who asked: the last ones up the thread's frames, for a file whose absence may be what ends the game)
+static void callers(void) {
+    const u64 *fp = __builtin_frame_address(0);
+    const u64 here = (u64)fp;
+    for (int k = 0; k < 12 && fp && !((u64)fp & 7) && (u64)fp >= here && (u64)fp - here < 0x200000; k++) {
+        const char *module = "?";
+        const u64 from = fp[1] & ((1ull << 39) - 1);
+        u64 off = from;
+        nx2_where(from, &module, &off);
+        nx2_log_soon("[peek]   called from %s+%x\n", module, off);
+        if (fp[0] <= (u64)fp) break;
+        fp = (const u64 *)fp[0];
+    }
+}
+
 static u32 open_file(void *handle, const char *path, int mode) {
     char p[TEXT];
     copy(p, path);
@@ -65,6 +80,8 @@ static u32 open_file(void *handle, const char *path, int mode) {
     for (const char *c = path; c && *c; c++) name = (name ^ (u8)*c) * 1099511628211ull;
     if (rc) {
         nx2_log("[peek] nn::fs::OpenFile \"%s\" (mode %u): %x\n", p, (u64)mode, (u64)rc);
+        static u32 said;
+        if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 40) callers(), nx2_log_settle();
     } else if (__atomic_exchange_n(&last, name, __ATOMIC_RELAXED) == name) {
         __atomic_fetch_add(&again, 1, __ATOMIC_RELAXED);
     } else {
