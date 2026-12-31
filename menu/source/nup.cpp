@@ -26,12 +26,17 @@
 extern "C" {
 #include "nupparts.h"
 #include "nup_title.h"
+#include "nup_toc.h"
 }
 #pragma GCC diagnostic pop
 
 namespace Nup {
 namespace {
 OpenFn g_remote;
+UnpackFn g_unpack = nullptr;
+}
+void SetUnpack(UnpackFn unpack) {
+    g_unpack = unpack;
 }
 void SetRemote(OpenFn open) {
     g_remote = std::move(open);
@@ -185,6 +190,56 @@ void ReadLangEntries(const u8* entries, std::size_t count, std::string& title,
             publisher.assign(reinterpret_cast<const char*>(entry + 0x200), pl);
         }
     }
+}
+
+/// A container's files that are named as control data is: "control.nacp", "icon_<language>.dat". (Its packages' facts are where
+/// they are meant to be; one made from an unpacked game may have them among its files instead.)
+struct ControlFile {
+    std::string name;
+    u64 size{}, at{}, kept{};
+    int codec{};
+};
+std::vector<ControlFile> ControlFiles(Bytes& f, u64 toc_at, u64 toc_size, u32 count) {
+    std::vector<ControlFile> out;
+    if (toc_size > (64u << 20)) {
+        return out;
+    }
+    std::vector<u8> toc(static_cast<std::size_t>(toc_size));
+    Nx2NupLayout l;
+    if (!f.ReadAt(toc_at, toc.data(), toc.size()) || nx2_nup_layout(toc.data(), toc_size, count, &l) != 0) {
+        return out;
+    }
+    for (u64 k = 0; k < l.nfiles && out.size() < 64; ++k) {
+        const u8* e = toc.data() + l.files_at + 0x50 * k;
+        const u64 name = Rd32(e), len = Rd32(e + 4);
+        if (name > l.pool_size || len > l.pool_size - name) {
+            break;
+        }
+        std::string text{reinterpret_cast<const char*>(toc.data() + l.pool_at + name), static_cast<std::size_t>(len)};
+        text.erase(0, text.rfind('/') + 1);
+        const bool icon = text.rfind("icon_", 0) == 0 && text.compare(text.size() - 4, 4, ".dat") == 0;
+        if (icon || text == "control.nacp") {
+            out.push_back({std::move(text), Rd64(e + 8), Rd64(e + 0x10), Rd64(e + 0x18), e[0x40]});
+        }
+    }
+    return out;
+}
+std::vector<u8> ReadControlFile(Bytes& f, const ControlFile& file) {
+    std::vector<u8> bytes, plain;
+    if (file.size == 0 || file.size > (16u << 20) || file.kept > (16u << 20) || (file.codec != 0 && (file.codec != 1 || !g_unpack))) {
+        return bytes;
+    }
+    bytes.resize(static_cast<std::size_t>(file.codec == 0 ? file.size : file.kept));
+    if (!f.ReadAt(file.at, bytes.data(), bytes.size())) {
+        bytes.clear();
+    } else if (file.codec == 1) {
+        plain.resize(static_cast<std::size_t>(file.size));
+        return g_unpack(bytes, plain) ? plain : std::vector<u8>{};
+    }
+    return bytes;
+}
+bool IsJpeg(const std::vector<u8>& v) {
+    return v.size() > 4 && v[0] == 0xFF && v[1] == 0xD8;
 }
 
 } // namespace
@@ -537,6 +592,30 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
             FromNacp(*nacp, out.title, out.publisher, version);
         }
     }
+    // (an icon in any of the packages will do; then control data among the container's files)
+    std::vector<u8> icon_there, nacp_there;
+    const auto has = [&](Fact which) {
+        return std::any_of(packages.begin(), packages.end(), [&](const Package& pk) {
+            const auto* v = pk.kind == 2 ? nullptr : fact(pk, which);
+            return v && (which != kIcon || IsJpeg(*v));
+        });
+    };
+    if (!has(kIcon) || !has(kNacp)) {
+        for (const ControlFile& file : ControlFiles(f, toc_at, toc_size, count)) {
+            if (file.name == "control.nacp" ? nacp_there.empty() : icon_there.empty() || file.name == "icon_AmericanEnglish.dat") {
+                std::vector<u8> bytes = ReadControlFile(f, file);
+                if (file.name == "control.nacp") {
+                    nacp_there = std::move(bytes);
+                } else if (IsJpeg(bytes)) {
+                    icon_there = std::move(bytes);
+                }
+            }
+        }
+    }
+    if (out.title.empty() && !nacp_there.empty()) {
+        std::string version;
+        FromNacp(nacp_there, out.title, out.publisher, version);
+    }
     if (out.title.empty()) {
         KnownTitle(out.title_id, out.title, out.publisher);
     }
@@ -568,7 +647,68 @@ bool Read(const std::vector<Part>& parts, Info& out, std::string& error) {
             }
         }
     }
+    for (const Package& pk : packages) {
+        if (const auto* v = pk.kind == 2 ? nullptr : fact(pk, kIcon); v && out.icon.empty() && IsJpeg(*v)) {
+            out.icon = *v;
+        }
+    }
+    if (out.icon.empty()) {
+        out.icon = std::move(icon_there);
+    }
+    if (out.nacp.empty() && !nacp_there.empty()) {
+        std::string title, publisher;
+        FromNacp(nacp_there, title, publisher, out.display_version);
+        out.nacp = std::move(nacp_there);
+    }
     return true;
+}
+
+std::string Describe(const std::vector<Part>& parts) {
+    Bytes f{parts};
+    u8 head[0x80];
+    if (!f.Open() || !f.ReadAt(0, head, sizeof head) || std::memcmp(head, "NUP\x01", 4) != 0) {
+        return "  couldn't be read as a NUP\n";
+    }
+    const u64 toc_at = Rd64(head + 8), toc_size = Rd64(head + 16);
+    const u32 count = Rd32(head + 0x48);
+    std::vector<u8> table(0x30 + static_cast<std::size_t>(std::min(count, 256u)) * 0x40);
+    if (count == 0 || count > 256 || toc_size < table.size() || !f.ReadAt(toc_at, table.data(), table.size())) {
+        return "  its table of contents couldn't be read\n";
+    }
+    std::string out;
+    char text[160];
+    for (u32 k = 0; k < count; ++k) {
+        const u8* p = table.data() + 0x30 + k * 0x40;
+        const u32 size = Rd32(p + 0x28);
+        std::snprintf(text, sizeof text, "  package %u: title %016llx, version %u, kind %d, %u bytes of facts\n", k,
+                      static_cast<unsigned long long>(Rd64(p)), static_cast<unsigned>(Rd32(p + 0x14)), p[0x18], static_cast<unsigned>(size));
+        out += text;
+        std::vector<u8> block(size <= (8u << 20) ? size : 0);
+        if (block.empty() || !f.ReadAt(Rd64(p + 0x20), block.data(), block.size())) {
+            continue;
+        }
+        for (std::size_t at = 0; at + 8 <= block.size();) {
+            const u32 n = Rd32(block.data() + at + 4);
+            std::snprintf(text, sizeof text, "    fact %u: %u bytes:", static_cast<unsigned>(Rd16(block.data() + at)), static_cast<unsigned>(n));
+            out += text;
+            if (at + 8 + static_cast<u64>(n) > block.size()) {
+                out += " longer than its block\n";
+                break;
+            }
+            for (u32 b = 0; b < std::min(n, 12u); ++b) {
+                std::snprintf(text, sizeof text, " %02x", block[at + 8 + b]);
+                out += text;
+            }
+            out += "\n";
+            at += 8 + n;
+        }
+    }
+    const std::vector<ControlFile> files = ControlFiles(f, toc_at, toc_size, count);
+    for (const ControlFile& file : files) {
+        std::snprintf(text, sizeof text, ": %llu bytes, codec %d\n", static_cast<unsigned long long>(file.size), file.codec);
+        out += "  file " + file.name + text;
+    }
+    return files.empty() ? out + "  no file named control.nacp or icon_*.dat\n" : out;
 }
 
 struct Reader::Impl {

@@ -95,6 +95,37 @@ static Bytes NupOf(std::uint64_t id, const std::vector<std::pair<int, Bytes>>& f
     b.insert(b.end(), meta.begin(), meta.end());
     return b;
 }
+/// The same with files in its table of contents, kept as they are.
+static Bytes NupWithFiles(std::uint64_t id, const std::vector<std::pair<std::string, Bytes>>& files) {
+    Bytes b = NupOf(id, {{0, Npdm(id)}});
+    const std::uint64_t meta_at = 0xF0;
+    Bytes data(b.begin() + meta_at, b.end());
+    Bytes toc(b.begin() + 0x80, b.begin() + 0xF0);
+    std::string pool;
+    const std::size_t entries = toc.size();
+    toc.resize(entries + 0x50 * files.size());
+    std::vector<std::uint64_t> places;
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        const std::size_t e = entries + 0x50 * k;
+        Le(toc, e, pool.size(), 4), Le(toc, e + 4, files[k].first.size(), 4);
+        Le(toc, e + 8, files[k].second.size(), 8), Le(toc, e + 0x18, files[k].second.size(), 8);
+        pool += files[k].first;
+        places.push_back(data.size());
+        data.insert(data.end(), files[k].second.begin(), files[k].second.end());
+    }
+    Le(toc, 0x10, files.size(), 8), Le(toc, 0x18, toc.size(), 8), Le(toc, 0x20, pool.size(), 8);
+    toc.insert(toc.end(), pool.begin(), pool.end());
+    const std::uint64_t data_at = 0x80 + toc.size();
+    Le(toc, 0x50, data_at, 8);
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        Le(toc, entries + 0x50 * k + 0x10, data_at + places[k], 8);
+    }
+    b.resize(0x80);
+    Le(b, 16, toc.size(), 8);
+    b.insert(b.end(), toc.begin(), toc.end());
+    b.insert(b.end(), data.begin(), data.end());
+    return b;
+}
 static Bytes Str(const std::string& s) { return {s.begin(), s.end()}; }
 
 static Flow::Game* Find(std::vector<Flow::Game>& games, const char* id) {
@@ -137,6 +168,9 @@ int main(int argc, char** argv) {
     Put(at / "Theirs_v1.0/updates/65536/control/icon_AmericanEnglish.dat", square);
     folder("Beside_v1.0/base", 0x0400FFFFFFFF5000), folder("Beside_v1.0/updates/65536", 0x0400FFFFFFFF5000);
     Put(at / "Beside_v1.0/control/control.nacp", Nacp("Named Beside It")), Put(at / "Beside_v1.0/control/icon_AmericanEnglish.dat", square);
+    folder("Deep_v1.0/base", 0x0400FFFFFFFF7000);
+    Put(at / "Deep_v1.0/base/control/section0/romfs/control.nacp", Nacp("Named Deeper")), Put(at / "Deep_v1.0/base/control/section0/romfs/icon_Japanese.dat", square);
+    Put(at / "filed.nup", NupWithFiles(0x0400FFFFFFFF9000, {{"other.bin", {1, 2, 3}}, {"control.nacp", Nacp("Named By Its Files")}, {"icon_Japanese.dat", square}}));
     Put(at / "Pokemon Pokopia [0400A3A01EE4C000].nup", NupOf(0x0400A3A01EE4C000, {{0, Npdm(0x0400A3A01EE4C000)}}));
     Put(at / "Yoshi [0400245021D2C000].nup",
         NupOf(0x0400245021D2C000, {{0, Npdm(0x0400245021D2C000)}, {4, Str("Yoshi and the Mysterious Book [0400245021D2C000]")}}));
@@ -150,12 +184,14 @@ int main(int argc, char** argv) {
     for (const char* look : {"first look", "from what was kept"}) {
         std::printf("-- %s\n", look);
         games = Flow::ScanGames(Flow::kDefaultGames);
-        Check(games.size() == 10, "10 games: " + std::to_string(games.size()));
+        Check(games.size() == 12, "12 games: " + std::to_string(games.size()));
         Named(games, "040074a01bf12000", "Donkey Kong Bananza");
         Named(games, "0400d4201c6ea000", "Mario Tennis Fever");
         Named(games, "0400ffffffff1000", "Mine");
         Named(games, "0400ffffffff3000", "Named By Its Update");
         Named(games, "0400ffffffff5000", "Named Beside It");
+        Named(games, "0400ffffffff7000", "Named Deeper");
+        Named(games, "0400ffffffff9000", "Named By Its Files");
         Named(games, "0400a3a01ee4c000", "Pok\u00e9mon Pokopia");
         Named(games, "0400245021d2c000", "Yoshi and the Mysterious Book");
         Named(games, "010015100b514000", "Super Mario Bros. Wonder");
@@ -173,6 +209,9 @@ int main(int argc, char** argv) {
     };
     Check(shown("0400ffffffff3000"), "an update's icon is its game's");
     Check(shown("0400ffffffff5000"), "an icon in a folder beside base/");
+    Check(shown("0400ffffffff7000"), "an icon some levels down");
+    Check(shown("0400ffffffff9000"), "an icon among a NUP's files");
+    Check(!shown("0400a3a01ee4c000"), "a NUP that has none");
     Check(shown("0400d4201c6eb000"), "a NUP file's own icon");
     Check(!shown("040074a01bf12000"), "none before the download, for a game whose files have none");
     g_answer = wide;
@@ -180,6 +219,11 @@ int main(int argc, char** argv) {
     Check(!shown("040074a01bf12000"), "a picture that isn't square isn't kept: " + Covers::Status());
     g_answer = square;
     Fetch(games);
+    const Bytes told = FileOf(card / "nx2-flow/cache/icons.txt");
+    const std::string said{told.begin(), told.end()};
+    std::printf("%s\n", said.c_str());
+    Check(said.find("DKB ROM/base (040074a01bf12000)") != std::string::npos && said.find("no file named control.nacp") != std::string::npos &&
+              said.find("not downloaded from https://img-eshop") != std::string::npos, "what has no icon is written down");
     int asked = 0;
     bool kirby = false, dk = false;
     for (const std::string& url : g_asked) {

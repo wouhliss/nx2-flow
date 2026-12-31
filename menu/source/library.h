@@ -233,6 +233,8 @@ bool RemoveWithParts(const std::string& card_path);
 
 /// Decodes a game's icon if it hasn't been yet (from kCache/<id>.jpg). At most `budget` a call.
 void LoadIcon(Game& game, int& budget);
+/// A line of kCache/icons.txt: the games no icon was found for in this run, what each holds, and what a download of one said.
+void IconLog(const std::string& text);
 /// What reads a plugin's disc's icon from its banner (Banner::DiscIcon, set by the menu; none: the program's icon is shown).
 /// `cache`: the game's folder, where what it needs of the disc is kept.
 using DiscIconReader = std::shared_ptr<AnimatedIcon> (*)(const std::string& card_path, const std::string& cache, std::string& why);
