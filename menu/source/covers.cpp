@@ -493,6 +493,7 @@ bool FetchIcon(const Request& r, std::string& error) {
             return true;
         }
         std::remove(Flow::OnCard(part).c_str());
+        Flow::IconLog("\n" + r.id + ": not downloaded from " + url + (error.empty() ? std::string{} : ": " + error) + "\n");
     }
     return false;
 }

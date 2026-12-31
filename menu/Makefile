@@ -99,6 +99,7 @@ HEADERS  += $(wildcard source/lfs/*.h) $(wildcard source/usb/*.h)
 
 $(OUT)/extract.o: CXXFLAGS += -I$(ZSTD)
 $(OUT)/banner.o: CXXFLAGS += -I$(ZSTD)
+$(OUT)/app.o: CXXFLAGS += -I$(ZSTD)
 $(OUT)/style.o: CXXFLAGS += -I$(QJS)
 $(OUT)/style.o: source/styles_builtin.h
 

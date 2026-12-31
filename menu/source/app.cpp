@@ -22,6 +22,7 @@
 
 #include "compat_extract.h"
 #include "covers.h"
+#include "zstd.h"
 #include "media.h"
 #include "platform.h"
 #include "transfer.h"
@@ -692,6 +693,9 @@ void App::PreStart() {
     }
     pre_started = true;
     // (a plugin's disc's icon, from its banner)
+    Nup::SetUnpack([](const std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out) {
+        return ZSTD_decompress(out.data(), out.size(), packed.data(), packed.size()) == out.size();
+    });
     SetDiscIconReader([](const std::string& path, const std::string& cache, std::string& why) {
         return Banner::DiscIcon(path, cache, why);
     });

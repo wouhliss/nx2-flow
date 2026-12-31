@@ -111,6 +111,13 @@ private:
     Impl* impl;
 };
 
+/// Undoes a NUP's Zstandard (codec 1): set by the menu, which has it; without it only files kept as they are, are read.
+using UnpackFn = bool (*)(const std::vector<std::uint8_t>& packed, std::vector<std::uint8_t>& out);
+void SetUnpack(UnpackFn unpack);
+/// What a container holds, in a few lines, for a game that shows no icon: its packages, each one's facts (number, size, first
+/// bytes), and those of its files that are named as control data is.
+std::string Describe(const std::vector<Part>& parts);
+
 /// The name (and publisher) of the game with this title id, for one whose files don't say it: an unpacked game's folder, or a NUP
 /// file of the older kind, with no control data (known_titles.h). A Switch 2 Edition's own id (04..001) finds its game's.
 /// False, and nothing changed, when it isn't in the list.
