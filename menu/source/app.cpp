@@ -320,6 +320,7 @@ constexpr int kSheetSdSaves = 150;  // (the game's saves straight on the card, o
 constexpr int kSheetStandin = 151;  // (the service stand-in module, put in the game's code or not)
 constexpr int kSheetLanguage = 153;  // (the language the game is told of, game.cfg's language=; the game loader)
 constexpr int kSheetDlc = 154;       // (its add-on content, given to it or not)
+constexpr int kSheetBootCache = 165; // (what the game opens as it starts, kept in one file for its next starts: loader/runtime/bootcache.h)
 constexpr int kSheetPerfReset = 155; // (the performance options back to their defaults)
 constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: the game's own, or forced; LayeredFS)
 // (each row of a game's options has a number of its own: two with the same one did each other's work, the overlay's
@@ -327,7 +328,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -5584,6 +5585,19 @@ std::vector<App::Row> App::SheetRows() {
              "The language this game is told the console has. Default: the one in Settings. System: what the game nx2-flow is open over "
              "answers. The game must have the language.",
              true});
+        // (only for a game with loose files: the others have none to keep together)
+        if (game->form == Game::Form::Folder && (IsFolder(game->path + "/romfs") || (!game->update_folder.empty() && IsFolder(game->update_folder + "/romfs")))) {
+            struct stat kept {};
+            const bool made = stat(OnCard(folder + "/boot-cache.bin").c_str(), &kept) == 0;
+            add(kCatStart, kSheetBootCache,
+                {"Startup cache",
+                 Value(game_cfg, "bootcache") == "off" ? std::string{"Off"}
+                 : made ? "On (" + std::to_string((static_cast<long long>(kept.st_size) + (1 << 20) - 1) >> 20) + " MB)"
+                        : std::string{"On (not made yet)"},
+                 "Copies the small files this game opens at startup into one file, so later starts are faster. Made in the background "
+                 "during the first run (256 MB at most). Off: the copy is deleted. The game's own files are never changed.",
+                 true});
+        }
         // (the game loader's overlay: on by default for a Switch game, off for a Switch 2 game's)
         const bool s1 = !IsSwitch2(*game) || Exists(folder + "/compat");
         const std::string ov = Value(game_cfg, "overlay");
@@ -6220,6 +6234,16 @@ void App::ChangeSheet(int row, int dir, bool press) {
             }
         }
         break;
+    case kSheetBootCache: {
+        const bool off = Value(game_cfg, "bootcache") == "off";
+        game_cfg["bootcache"] = off ? "" : "off";
+        if (WriteGameCfg() && !off) {
+            for (const char* name : {"/boot-cache.bin", "/boot-cache.tmp", "/boot-cache.stale"}) {
+                std::remove(OnCard(folder + name).c_str());
+            }
+        }
+        break;
+    }
     case kSheetOverlay: {
         if (StartsLayered(*game) && (game->kind ? game->kind : 1) != 4) {
             break;  // (through LayeredFS, only a 32-bit game has one: the 32-bit module's)

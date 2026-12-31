@@ -131,6 +131,7 @@ jobs:
               longer given to the game as its own. Nintendo Switch Sports Resort took one for an item with no name.
             - An unpacked game with loose files starts faster from its second start: what it opens as it starts is copied to
               `boot-cache.bin` in its folder (256 MB at most) once it has run for a while, and its folders are listed faster.
+              **Start > Startup cache** in the game's options switches it off and deletes it.
             - A 32-bit game in place of a 64-bit title is no longer given that title's system resource size (Super Mario 3D
               All-Stars; not known yet to be enough).
             - The game's log says how long the start took, up to the first picture.
