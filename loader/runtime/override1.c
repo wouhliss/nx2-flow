@@ -41,6 +41,9 @@ static u32 read_file_for_sd_saves(u64 *out_read, u64 handle, s64 offset, void *b
 void *nx2_override(const char *name) {
     void *v = nx2_vam_override(name);
     if (v) return v;
+    void *nx2_program_override(const char *name);  // (program.c: a collection's programs)
+    v = nx2_program_override(name);
+    if (v) return v;
     v = nx2_peek_override(name);
     if (v) return v;
     if (!strcmp(name, "_ZN2nn4diag6detail21GetProcessNamePointerEPPKcPm")) return process_name;

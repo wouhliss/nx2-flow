@@ -269,6 +269,10 @@ static void heap_back(void) {
 #define NX2_VERSION "dev"
 #endif
 
+#ifdef NX2_LOADER
+#include "program.h"
+extern u64 nx2_compat_console[4];  // (game.c)
+#endif
 int main(int argc, char **argv) {
     (void)argc, (void)argv;
 #ifdef NX2_LOADER
@@ -280,15 +284,28 @@ int main(int argc, char **argv) {
     // "usb_urb=<bytes>" and "usb_urbs=<count>" as the menu measured it, and "home=<its folder on the card>": remote.c)
     const char *pc = NULL, *home = NULL;
     u32 usb_urb = 0, usb_urbs = 0;
+    // (one program of a collection: "program=<its number>", "param=<its launch parameter, hexadecimal>", and the console's own
+    // settings for it, "compat=<graphics>,<movie>,<audio>,<misc>"; program.c)
+    const char *program = NULL, *param = NULL;
     for (int k = 2; k < argc; k++) {
         if (!strncmp(argv[k], "menu=", 5)) menu = argv[k] + 5;
         if (!strncmp(argv[k], "by=", 3)) by = argv[k] + 3;
+        if (!strncmp(argv[k], "program=", 8)) program = argv[k] + 8;
+        if (!strncmp(argv[k], "param=", 6)) param = argv[k] + 6;
+        if (!strncmp(argv[k], "compat=", 7)) {
+            char *at = argv[k] + 7;
+            for (int w = 0; w < 4; w++) {
+                nx2_compat_console[w] = strtoull(at, &at, 0);
+                if (*at == ',') at++;
+            }
+        }
         if (!strncmp(argv[k], "pc=", 3)) pc = argv[k] + 3;
         if (!strncmp(argv[k], "home=", 5)) home = argv[k] + 5;
         if (!strncmp(argv[k], "usb_urb=", 8)) usb_urb = (u32)strtoul(argv[k] + 8, NULL, 0);
         if (!strncmp(argv[k], "usb_urbs=", 9)) usb_urbs = (u32)strtoul(argv[k] + 9, NULL, 0);
     }
     nx2_remote_setup(pc, usb_urb, usb_urbs, home);
+    if (program) nx2_program_given((int)strtoul(program, NULL, 10), param), nx2_program_path(argv[1]);
     // (started with no file named, as from the homebrew menu itself: the one sdmc:/nx2-flow/next.txt names, if that is there)
     static char named[512];
     if (argc < 2) {

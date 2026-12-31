@@ -945,6 +945,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         r[0] = 0;
         return;
     }
+    int program_restart = 0;
     // Multi-program titles (a game with another one inside) call nn::oe::ExecuteProgram, which sends
     // IApplicationFunctions::ExecuteProgram (command 120, inputs: u32 ProgramSpecifyKind, u64 value). Forwarding it to
     // the system asks Horizon to relaunch the donor title into a program index it does not have, causing Horizon to flag
@@ -964,11 +965,26 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         if (af && dom_cmd == 1 && obj == af) {
             const u32 spec_kind = q + 20 <= m + 0x100 ? rd32(q + 16) : 0;
             const u64 spec_val = q + 32 <= m + 0x100 ? ((u64)rd32(q + 24) | (u64)rd32(q + 28) << 32) : 0;
+#ifdef NX2_LOADER
+            // (a collection's menu, started by nx2-flow: what it asks for is written down for nx2-flow, and the request is made the
+            // one to start the same title again (kind 2, RestartProgram), which this title can do. program.c)
+            int nx2_program_ask(u64 index);
+            if (spec_kind == 0 && nx2_program_ask(spec_val)) {
+                nx2_log("[applet] the game asks for program %u: kept for nx2-flow, and the title is started again. HOLD R as it starts\n", spec_val);
+                u8 *ask = (u8 *)q;
+                for (int k = 16; k < 32; k++) ask[k] = 0;
+                ask[16] = 2;
+                program_restart = 1;
+            } else {
+#endif
             nx2_log("[applet] the game asked to switch program (ExecuteProgram, kind %u, value %x): kept from the system so the donor title is not marked corrupted\n",
                     (u64)spec_kind, spec_val);
             nx2_crash("the game asked the console to switch to another program inside a multi-program title (nn::oe::ExecuteProgram, e.g. an arcade minigame or sub-mode). "
                       "The loader does not support multi-program switching yet; the request was kept from the system so the title this was started over is not marked corrupted");
             nx2_exit();
+#ifdef NX2_LOADER
+            }
+#endif
         }
     }
     // How long the game has been played, asked of the system by application id (the applet session's QueryApplicationPlayStatistics,
@@ -1137,6 +1153,11 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     Nx2LdnReq ldn_req = {0};
     if (!forced) nx2_ldn_before(m, who, &ldn_req);
     u32 rc = forced ? 0 : svcSendSyncRequest(h);
+    if (program_restart) {
+        const u8 *o = rc ? NULL : payload(m, "SFCO");
+        nx2_log("[applet] ... answered: %x, %x\n", (u64)rc, (u64)(o ? rd32(o + 8) : 0));
+        nx2_exit();
+    }
 #if defined(__SWITCH2__) && defined(NX2_LOADER)
     if (vi2_rates) nx2_log("[vi2] ... answered: %x\n", (u64)(rc ? rc : short_result(m)));
     // (the place of the session closed above is the system's again only once the applet service has seen it closed: until then

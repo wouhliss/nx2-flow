@@ -244,6 +244,8 @@ static void writer_main(void *arg) {
 #endif
 #ifdef NX2_LOADER
         nx2_told_short_flush();
+        void nx2_program_step(void);  // (program.c: what a collection's menu asked for, written for nx2-flow)
+        nx2_program_step();
 #ifdef __SWITCH2__
         if (!q) nx2_patches_step(), nx2_keep_step(), nx2_hhboost_step(nx2_handheld);
 #else

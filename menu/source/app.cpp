@@ -41,7 +41,7 @@ constexpr int kSavesVisible = 6;
 constexpr int kLogVisible = 21;
 
 // The rows of a game's options, of the settings.
-enum SheetRow { kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole, kSheetAdvanced, kSheetViewLog, kSheetPlace = 40 };
+enum SheetRow { kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole, kSheetAdvanced, kSheetViewLog, kSheetProgram, kSheetPlace = 40 };
 constexpr int kSheetOverlay = 156;  // (the game loader's overlay: on, off, or as the game's kind says)
 constexpr int kSheetCheck = 157;    // (the NUP file checked: the "Check file" screen)
 constexpr int kSheetNoPatches = 158; // (a game with no patch folder: where they go)
@@ -331,7 +331,8 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache, kSheetJoinLoose, kSheetMakeNup, kSheetUnpackNup};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache, kSheetJoinLoose, kSheetMakeNup, kSheetUnpackNup,
+                             kSheetProgram};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -710,6 +711,7 @@ void App::PreStart() {
 
 void App::Start() {
     PreStart();
+    ReadNextProgram();
     host = Platform::QueryHost();
     lfs = Platform::LayeredFs();
     // (a game an earlier start put in a title's place, and its saves, put back before anything else: whatever kaiHEN is now)
@@ -2634,6 +2636,9 @@ Request App::UpdateInner(const Input& in, float dt) {
         DoLayeredStart(); // (the frame that says "putting it in place" has been shown)
         return {};
     }
+    if (next_program >= 0 && mode == Mode::Shelf && ask == Ask::None && busy.empty()) {
+        return NextProgram();
+    }
     if (source_pending) {
         FinishSource(); // (the frame that says "reading" has been shown)
         return {};
@@ -3350,7 +3355,126 @@ static std::string OverlayRiskSeen(const Game& game) {
     return said;
 }
 
+// ---- A collection's programs. Super Mario 3D All-Stars is one title of four programs: its menu (0), Super Mario 64, Super Mario
+// Sunshine (all 64-bit: the game loader's) and Super Mario Galaxy (32-bit, and the largest: what is started when nothing else is
+// chosen). Its menu asks the console for the game chosen in it: the game loader writes that down (loader/runtime/program.c) and
+// starts the title again, and this menu, opened over it, goes on from there (NextProgram).
+static constexpr const char* kPrograms[] = {"The collection's own menu", "Super Mario 64", "Super Mario Sunshine", "Super Mario Galaxy"};
+static constexpr const char* kNextProgram = "/nx2-flow/next-program.txt";
+// The NSP the collection's programs are read from: the game itself, or the one listed with its folder. Null for any other game.
+static const Game* CollectionFile(const Game& game) {
+    if ((game.title_id & ~0xFFFull) != 0x010049900F546000ull || game.Remote()) {
+        return nullptr;
+    }
+    if (game.form == Game::Form::Nsp) {
+        return &game;
+    }
+    for (const std::vector<Game>* list : {&game.sources, &game.dups}) {
+        for (const Game& file : *list) {
+            if (file.form == Game::Form::Nsp) {
+                return &file;
+            }
+        }
+    }
+    return nullptr;
+}
+// The program the game's options say, 0 to 2; -1: the largest, Galaxy, as any game is started.
+static int ProgramChosen(const Game& game) {
+    if (!CollectionFile(game)) {
+        return -1;
+    }
+    const std::string said = Value(ReadSettings(game.Folder() + "/game.cfg"), "program");
+    return said.size() == 1 && said[0] >= '0' && said[0] <= '2' ? said[0] - '0' : -1;
+}
+
+void App::ReadNextProgram() {
+    std::FILE* f = std::fopen(OnCard(kNextProgram).c_str(), "rb");
+    if (!f) {
+        return;
+    }
+    char path[1100] = "", hex[1100] = "";
+    int index = -1;
+    long long when = 0;
+    const bool read = std::fscanf(f, "%1099[^\n]\n%d\n%lld\n%1099[0-9a-f]", path, &index, &when, hex) >= 3;
+    std::fclose(f);
+    std::remove(OnCard(kNextProgram).c_str()); // (once, whatever comes of it)
+    const long long since = static_cast<long long>(std::time(nullptr)) - when;
+    if (!read || index < 0 || index > 3 || since < 0 || since > 600) {
+        return; // (too old: the title was closed, and this menu opened for something else)
+    }
+    next_program = index;
+    next_program_file = path;
+    program_param.clear();
+    for (const char* p = hex; p[0] && p[1]; p += 2) {
+        const char two[3] = {p[0], p[1], 0};
+        program_param.push_back(static_cast<std::uint8_t>(std::strtoul(two, nullptr, 16)));
+    }
+}
+
+Request App::StartProgram(const Game& game, int index) {
+    const Game* file = CollectionFile(game);
+    if (!file || !Exists(kGameNro) || !Exists(kKeys)) {
+        Notice(!file ? "The collection's NSP isn't on the card" : std::string{Exists(kGameNro) ? "Keys missing: " : "Game loader missing: "} +
+                                                                      (Exists(kGameNro) ? kKeys : kGameNro), true);
+        return {};
+    }
+    if (!CompatReady(*file)) {
+        return {};
+    }
+    Finish();
+    Request request = BuildLaunchRequest(*file);
+    request.args += " \"program=" + std::to_string(index) + "\"";
+    if (!program_param.empty()) {
+        std::string hex;
+        char two[3];
+        for (const std::uint8_t b : program_param) {
+            std::snprintf(two, sizeof two, "%02x", b);
+            hex += two;
+        }
+        request.args += " \"param=" + hex + "\"";
+    }
+    std::uint64_t words[4];
+    if (Platform::CompatWordsOf((game.title_id & ~0xFFFull) + static_cast<unsigned>(index), file->update_number, words)) {
+        char text[96];
+        std::snprintf(text, sizeof text, " \"compat=0x%llx,0x%llx,0x%llx,0x%llx\"", static_cast<unsigned long long>(words[0]),
+                      static_cast<unsigned long long>(words[1]), static_cast<unsigned long long>(words[2]),
+                      static_cast<unsigned long long>(words[3]));
+        request.args += text;
+    }
+    return request;
+}
+
+// What the collection's menu asked for before the title was started again: started now, as if chosen here
+Request App::NextProgram() {
+    const int index = std::exchange(next_program, -1);
+    for (std::vector<Game>* list : {&games, &library}) {
+        for (Game& game : *list) {
+            const Game* file = CollectionFile(game);
+            if (!file || OnCard(file->path) != next_program_file) {
+                continue;
+            }
+            Notice(std::string{"Starting "} + kPrograms[index]);
+            Request request;
+            if (index == 3) {
+                largest_program = true; // (whatever its options say)
+                request = StartGame(game);
+                largest_program = false;
+            } else {
+                request = StartProgram(game, index);
+            }
+            program_param.clear();
+            return request;
+        }
+    }
+    program_param.clear();
+    Notice("The collection's file isn't on the card any more", true);
+    return {};
+}
+
 bool App::StartsLayered(const Game& game) const {
+    if (!largest_program && ProgramChosen(game) >= 0) {
+        return false; // (one of a collection's 64-bit programs)
+    }
     if (game.form == Game::Form::Plugin) {
         return false; // (its own program starts it)
     }
@@ -3458,6 +3582,9 @@ Request App::StartGame(Game& game) {
     if (!game.error.empty()) {
         Notice("Cannot start game: " + game.error, true);
         return {};
+    }
+    if (const int program = ProgramChosen(game); program >= 0 && !largest_program) {
+        return StartProgram(game, program);
     }
     if ((!StartsLayered(game) || !lfs.usable) && AskBeforeLoader(game)) {
         return {};
@@ -3657,9 +3784,12 @@ Platform::LayeredStart App::LayeredFor(const Game& game) const {
     s.console_mode = Value(cfg, "mode") == "handheld" ? 1 : Value(cfg, "mode") == "docked" ? 2 : 0;
     // (a prepared or unpacked game: the update's number is its NSP's, listed with it)
     s.version = game.update_number;
-    for (const Game& dup : game.dups) {
-        s.version = std::max(s.version, dup.update_number);
+    for (const std::vector<Game>* list : {&game.dups, &game.sources}) {
+        for (const Game& file : *list) {
+            s.version = std::max(s.version, file.update_number);
+        }
     }
+    s.param = program_param;
     s.noaoc = Value(cfg, "aoc") == "off";  // (game.cfg's aoc=off: the title's add-on content, as before, not the game folder's aoc/)
     s.gpu_mb = static_cast<unsigned>(GpuForced(Value(cfg, "gpu")));  // (the game's options: Graphics memory)
     s.usb_image = game.usb_image, s.usb_code = game.usb_code;
@@ -5805,7 +5935,16 @@ std::vector<App::Row> App::SheetRows() {
     // ---- Start: how the game starts, first of all; then what that way of starting takes
     const bool only_layered = !ByLoader(*game) && !game->Remote();
     const std::string said = Value(game_cfg, "start");
-    std::string start = game->Remote()    ? "Game loader"
+    const int program = ProgramChosen(*game);
+    if (CollectionFile(*game)) {
+        add(kCatStart, kSheetProgram,
+            {"Collection", program < 0 ? kPrograms[3] : kPrograms[program],
+             "What to start. The collection's own menu, Super Mario 64 and Super Mario Sunshine run with the game loader; Super Mario "
+             "Galaxy, a 32-bit game, in place of an installed title. AFTER CHOOSING A GAME IN THE COLLECTION'S MENU, HOLD R while the "
+             "title starts again and open nx2-flow: it goes on to that game by itself. New, and not all known to work yet.",
+             true});
+    }
+    std::string start = game->Remote() || program >= 0 ? "Game loader"
                         : only_layered    ? "LayeredFS"
                         : said.empty()    ? std::string{"Default ("} + (DefaultLayered(*game) ? "LayeredFS)" : "Game loader)")
                         : said == "layered" ? "LayeredFS"
@@ -5837,7 +5976,7 @@ std::vector<App::Row> App::SheetRows() {
         start_help += " " + lfs.why;
     }
     start_help += " The other options follow from this one.";
-    add(kCatStart, kSheetStart, {"Start with", start, start_help, !only_layered && !game->Remote()});
+    add(kCatStart, kSheetStart, {"Start with", start, start_help, !only_layered && !game->Remote() && program < 0});
     const bool standin_now = standin_on(Value(game_cfg, "standin"), game_kind);
     if (layered) {
         std::string donor = Value(game_cfg, "donor"), donor_said = "Automatic";
@@ -6451,6 +6590,16 @@ void App::ChangeSheet(int row, int dir, bool press) {
         }
         mode = Mode::Saves;
         break;
+    case kSheetProgram: {
+        if (!CollectionFile(*game)) {
+            break;
+        }
+        static const char* const choices[] = {"", "0", "1", "2"};
+        const int at = (ProgramChosen(*game) + 1 + (dir < 0 ? 3 : 1)) % 4;
+        game_cfg["program"] = choices[at];
+        WriteGameCfg();
+        break;
+    }
     case kSheetStart: {
         if (!ByLoader(*game) || game->Remote()) {
             break;

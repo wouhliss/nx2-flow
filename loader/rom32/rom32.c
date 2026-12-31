@@ -1065,7 +1065,9 @@ __attribute__((used)) volatile struct {
 __attribute__((used)) volatile struct {
     char magic[16];
     u32 on;
-} rom32_all_stars = {"NX2ROM32-STARS1", 0};
+    u32 size;  // (the parameter its collection's menu did give, when the game was started from there; 0: none)
+    u8 param[16];
+} rom32_all_stars = {"NX2ROM32-STARS1", 0, 0, {0}};
 static char saves_dir[0x200];
 static int saves_state;  // 0: not read yet; 1: served from saves_dir; -1: no folder (the title's saves, as before)
 
@@ -1423,6 +1425,12 @@ __attribute__((visibility("default"))) int _ZN2nn2oe21TryPopLaunchParameterEPjPv
     if (had || !rom32_all_stars.on || !out || !size || room < 16 || __atomic_fetch_add(&given, 1, __ATOMIC_RELAXED)) return had;
     u8 *p = out;
     memset(p, 0, 16);
+    if (rom32_all_stars.size == 16) {
+        for (u32 k = 0; k < 16; k++) p[k] = rom32_all_stars.param[k];
+        *size = 16;
+        say("[rom32] given the one its collection's menu gave: language %x %x\n", rd32(p), rd32(p + 4), 0);
+        return 1;
+    }
     const LanguageFn language = (LanguageFn)next_definition("_ZN2nn2oe18GetDesiredLanguageEv");
     if (language) language((char *)p);
     else memcpy(p, "en-US", 5);
@@ -1430,6 +1438,16 @@ __attribute__((visibility("default"))) int _ZN2nn2oe21TryPopLaunchParameterEPjPv
     *size = 16;
     say("[rom32] given the one its collection's menu would give: language %x %x\n", rd32(p), rd32(p + 4), 0);
     return 1;
+}
+
+// ---- another program of the same title asked for (nn::oe::ExecuteProgram: back to a collection's menu). The title the game is in
+// place of has none, and the console would mark that title as corrupted: the game ends here instead
+__attribute__((visibility("default"))) u32 _ZN2nn2oe14ExecuteProgramEiPKvj(int index, const void *param, u32 size) {
+    (void)param, (void)size;
+    take();
+    say("[rom32] the game asks for program %x of its title: it is ended here (open nx2-flow to start another)\n", (u32)index, 0, 0);
+    give();
+    for (;;) __asm__ volatile("svc 0x07" : : : "r0", "r1", "r2", "r3", "memory");  // ExitProcess
 }
 
 // nn::sm::GetServiceHandle(nn::svc::Handle *, const char *, unsigned): the SDK asks sm for its services here, with its own message

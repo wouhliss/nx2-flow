@@ -824,6 +824,11 @@ void *nx2_override(const char *name) {
     {  // (<folder>/vam: the SDK's address regions, from a pool; vam.c. <folder>/debug: what the game opened and compared; peek.c)
         void *v = nx2_vam_override(name);
         if (v) return v;
+#ifdef NX2_LOADER
+        void *nx2_program_override(const char *name);  // (program.c: a collection's programs)
+        v = nx2_program_override(name);
+        if (v) return v;
+#endif
         v = nx2_peek_override(name);
         if (v) return v;
         v = nx2_swkbd_override(name);  // (the inline keyboard of a game run with compat: swkbd2.c)

@@ -480,6 +480,10 @@ bool ClearLayeredStuck(std::string& message) {
     return ok;
 }
 
+bool CompatWordsOf(std::uint64_t title, long long version, std::uint64_t (&out)[4]) {
+    return lfs_compat_words(title, version, out) != 0;
+}
+
 static LfsGame GameOf(const LayeredStart& start) {
     LfsGame g{};
     g.home = start.home.c_str();
@@ -513,6 +517,8 @@ static LfsGame GameOf(const LayeredStart& start) {
     g.ovl_boost = start.ovl_boost ? 1 : 0;
     g.ovl_keys = start.ovl_keys.empty() ? nullptr : start.ovl_keys.c_str();
     g.version = start.version;
+    g.param = start.param.empty() ? nullptr : start.param.data();
+    g.param_size = static_cast<unsigned>(start.param.size());
     g.console_mode = start.console_mode;
     return g;
 }

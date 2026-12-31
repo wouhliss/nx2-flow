@@ -32,6 +32,9 @@ bool LayeredStuck(std::string& where, std::string& list, int& only);
 /// Deletes it and clears the record. `message` says what happened.
 bool ClearLayeredStuck(std::string& message);
 
+/// The console's own settings for a Switch 1 game (lfs/compat_info.h), four words; false when it has none, or on a Switch 1.
+bool CompatWordsOf(std::uint64_t title, long long version, std::uint64_t (&out)[4]);
+
 /// A game to start through LayeredFS (lfs/lfs_run.h's LfsGame), with the card's paths as the C library takes them.
 struct LayeredStart {
     std::string home, data, saves, mods, name;
@@ -59,6 +62,7 @@ struct LayeredStart {
     bool ovl_counter{}, ovl_boost{};
     int ovl_limit{};        // 0 the game's own, 1 unlocked, 30, 60
     std::string ovl_keys;
+    std::vector<std::uint8_t> param; // one of a collection's games, started from its menu: the launch parameter it gave
     long long version{-1}; // the version of the update it is started with (its meta's number); -1: not known
     int console_mode{}; // (a 32-bit game's console mode, told by rom32: 0 the console's, 1 handheld, 2 docked)
     // (a game on a USB drive: its RomFS image there, "usb:/<path>", named so in the title's nx2.ini; and its exefs/ folder there,
