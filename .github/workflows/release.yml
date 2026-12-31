@@ -115,6 +115,12 @@ jobs:
               (`control.nacp` and `icon_*.dat`), in the folder, `control/`, or the loose `romfs/control/`.
             - A game with no cover shows its icon: one missing from the cache is read again from the game (NUP, NSP, XCI or game
               folder).
+            - The **Detailed log** holds a loading game up far less: a game that opens its files thousands of times waited for the
+              card at each one.
+            - An unpacked game with loose files in `romfs/` keeps more of them open as it loads, and folders that couldn't be
+              listed are said in its log.
+            - `crash.txt` says where the program was when the console closed it, from the console's own record; for a game started
+              through LayeredFS, `/nx2-flow/layered-restore.txt` does.
 
             The fixes from the logs are not all tried on a console yet. If a game still ends at once, turn on **Detailed log**
             in its options (Troubleshooting), start it again and report its `crash.txt` and `/nx2-flow/menu-log.txt`.

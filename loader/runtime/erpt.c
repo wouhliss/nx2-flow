@@ -9,64 +9,12 @@
 #include <switch.h>
 
 #include "nx2.h"
+#include "erpt_last.h"
 
-// The console's own record of a program it closed for an error between two moments, in words: what tells a run that ended in a
-// fault from one the user closed, when neither left a word (log.c). Of the newest reports, the newest one of a program's fault
-// (their codes begin 2168-) written from `from` to `to_time` (the console's clock, seconds; 0: no bound); only its time, which
-// the list has, and its code, the first thing in a report, are read: nothing else of a report is copied anywhere.
-// 1: there is one, and `to` says which; 0: none; -1: the reports can't be asked.
+// (of a run that ended with no word, for crash.txt: log.c)
 #ifdef __SWITCH2__
-int nx2_erpt_last(char *to, size_t size, s64 from, s64 to_time) {
-    Service r, mgr;
-    int found = -1;
-    if (size) to[0] = 0;
-    if (R_FAILED(smGetService(&r, "erpt:r"))) return -1;
-    if (R_FAILED(serviceDispatch(&r, 1, .out_num_objects = 1, .out_objects = &mgr))) {
-        serviceClose(&r);
-        return -1;
-    }
-    static u8 list[0x15E8];
-    const u32 type = 2;
-    if (R_SUCCEEDED(serviceDispatchIn(&mgr, 0, type, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out}, .buffers = {{list, sizeof list}}))) {
-        const u32 count = *(const u32 *)list;
-        found = 0;
-        for (u32 k = 0; k < count && k < 12 && !to[0]; k++) {
-            s64 when = 0;  // (when the report was written, by the clock the user sets: the newest come first)
-            memcpy(&when, list + 8 + k * 0x70 + 0x40, 8);
-            if (from && when < from - 5) break;
-            if (to_time && when > to_time + 90) continue;
-            Service rep;
-            if (R_FAILED(serviceDispatch(&r, 0, .out_num_objects = 1, .out_objects = &rep))) break;
-            struct {
-                u8 id[20];
-            } in;
-            memcpy(in.id, list + 8 + k * 0x70 + 4, 20);
-            static u8 head[0x400];
-            u32 got = 0;
-            if (R_SUCCEEDED(serviceDispatchIn(&rep, 0, in)) &&
-                R_SUCCEEDED(serviceDispatchOut(&rep, 1, got, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out}, .buffers = {{head, sizeof head}}))) {
-                for (u32 at = 0; at + 24 < got; at++) {
-                    if (memcmp(head + at, "ErrorCode", 9) || (head[at + 9] & 0xE0) != 0xA0) continue;
-                    const u32 len = head[at + 9] & 31;
-                    char code[32] = {0};
-                    memcpy(code, head + at + 10, len < 31 ? len : 31);
-                    if (strncmp(code, "2168-", 5)) break;
-                    const char *what = !strcmp(code, "2168-0000") ? "an instruction the processor doesn't know" : !strcmp(code, "2168-0001") ? "a jump to a place with no code (instruction abort)"
-                                     : !strcmp(code, "2168-0002") ? "memory read or written where there is none (data abort)" : !strcmp(code, "2168-0003") ? "a misaligned access"
-                                     : !strcmp(code, "2168-0006") ? "the program ended itself (a break)" : !strcmp(code, "2168-0008") ? "a system call the kernel didn't allow"
-                                     : "a fault";
-                    snprintf(to, size, "error %s: %s", code, what);
-                    found = 1;
-                    break;
-                }
-            }
-            serviceDispatch(&rep, 4);
-            serviceClose(&rep);
-        }
-    }
-    serviceClose(&mgr);
-    serviceClose(&r);
-    return found;
+int nx2_erpt_last(char *to, size_t size, char *more, size_t more_size, s64 from, s64 to_time) {
+    return erpt_last(to, size, more, more_size, from, to_time);
 }
 #endif
 
