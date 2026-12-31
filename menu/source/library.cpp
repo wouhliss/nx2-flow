@@ -544,23 +544,29 @@ std::string PlainName(std::string name) {
 
 /// Where a game folder keeps its control data and pictures: at its top, in control/, or in the loose romfs/ (as a dump
 /// of the game's files has it): in romfs/control/ there.
-/// Then in any other folder at its top, and, of "Game/base" or "Game/updates/<number>", in "Game" and the folders at its top
+/// Then in the other folders in it, and, of "Game/base" or "Game/updates/<number>", in "Game" and the folders at its top
 /// that are no part of the game themselves ("Game/control/", "Game/meta/").
 std::vector<std::string> FolderDataDirs(const std::string& card_path) {
     std::vector<std::string> dirs;
     for (const char* sub : {"", "/control", "/romfs", "/romfs/control"}) {
         dirs.push_back(card_path + sub);
     }
-    const auto inside = [&](const std::string& of, bool parts) {
+    // (a few levels down: "control/romfs/", as a tool that unpacks each content by itself leaves it. Never into the game's own
+    // files, which may be thousands of folders)
+    const std::function<void(const std::string&, bool, int)> inside = [&](const std::string& of, bool parts, int level) {
         for (const std::string& name : ListFolders(of)) {
             const std::string low = Lower(name);
-            if (name[0] != '.' && low != "exefs" && low != "romfs" && low != "aoc" && low != "romfs.bin" && low != "mods" &&
-                !(parts && (BaseNamed(name) || UpdateNamed(name) || AddonNamed(name) || IsGameFolder(of + "/" + name)))) {
-                dirs.push_back(of + "/" + name);
+            if (name[0] == '.' || low == "exefs" || low == "aoc" || low == "romfs.bin" || low == "mods" || (low == "romfs" && level == 0) ||
+                dirs.size() >= 48 || (parts && (BaseNamed(name) || UpdateNamed(name) || AddonNamed(name) || IsGameFolder(of + "/" + name)))) {
+                continue;
+            }
+            dirs.push_back(of + "/" + name);
+            if (level < 2) {
+                inside(of + "/" + name, false, level + 1);
             }
         }
     };
-    inside(card_path, false);
+    inside(card_path, false, 0);
     // (only up from a folder named as a part of a game: above any other is the folder of all the games)
     std::string at = card_path;
     for (int up = 0; up < 2 && at.rfind('/') != std::string::npos && at.rfind('/') != 0; ++up) {
@@ -568,7 +574,7 @@ std::vector<std::string> FolderDataDirs(const std::string& card_path) {
         at.resize(at.rfind('/'));
         if (BaseNamed(name) || UpdateNamed(name)) {
             dirs.push_back(at);
-            inside(at, true);
+            inside(at, true, 0);
             break;
         }
     }
@@ -1455,7 +1461,7 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
     // What was read before: a line for each container (name, size, time, then what it said).
     const std::string cache_path = std::string{kCache} + "/library.txt";
     // (and with which list of names: with a longer one, a game that doesn't say its name may have it now)
-    const std::string read_with = "names" + std::to_string(Nup::KnownTitles());
+    const std::string read_with = "read2-names" + std::to_string(Nup::KnownTitles());
     std::map<std::string, std::vector<std::string>> known;
     if (std::FILE* f = std::fopen(OnCard(cache_path).c_str(), "rb")) {
         char line[2048];
@@ -1750,6 +1756,65 @@ bool DiscIconCached(Game& game) {
     game.anim_frame = 0;
     return !game.icon.empty();
 }
+
+/// What a folder holds, for NoIcon: its folders and files, a few levels down, a game's own files only counted.
+void Listed(const std::string& at, int level, std::string& out) {
+    std::vector<std::string> files;
+    const std::vector<std::string> folders = ListFolders(at, &files);
+    const std::string in(static_cast<std::size_t>(2 + 2 * level), ' ');
+    for (std::size_t k = 0; k < files.size() && k < 24; ++k) {
+        out += in + files[k] + "\n";
+    }
+    if (files.size() > 24) {
+        out += in + "(" + std::to_string(files.size()) + " files)\n";
+    }
+    for (std::size_t k = 0; k < folders.size() && k < 24; ++k) {
+        out += in + folders[k] + "/\n";
+        if (level < 3 && Lower(folders[k]) != "romfs") {
+            Listed(at + "/" + folders[k], level + 1, out);
+        }
+    }
+    if (folders.size() > 24) {
+        out += in + "(" + std::to_string(folders.size()) + " folders)\n";
+    }
+}
+} // namespace
+
+void IconLog(const std::string& text) {
+    static std::mutex mutex; // (the download's thread writes here too)
+    static bool begun = false;
+    std::lock_guard lock{mutex};
+    MakeFolders(kCache);
+    if (std::FILE* f = std::fopen(OnCard(std::string{kCache} + "/icons.txt").c_str(), begun ? "ab" : "wb")) {
+        if (!begun) {
+            std::fputs("The games no icon was found for, and what each holds.\n", f);
+        }
+        begun = true;
+        std::fwrite(text.data(), 1, text.size(), f);
+        std::fclose(f);
+    }
+}
+
+namespace {
+/// Written down once for each game that has no icon: what is where one was looked for.
+void NoIcon(const Game& game) {
+    static std::set<std::string> told;
+    if (!told.insert(game.path).second) {
+        return;
+    }
+    std::string text = "\n" + game.path + " (" + game.id + ")\n";
+    if (game.form == Game::Form::Folder) {
+        const std::string up = game.path.substr(0, game.path.rfind('/'));
+        Listed(BaseNamed(game.file) ? up : game.path, 0, text);
+    } else {
+        std::vector<Nup::Part> parts;
+        for (const Game::Part& part : game.parts) {
+            parts.push_back({OnCard(part.path), part.size});
+        }
+        text += Nup::Describe(parts);
+    }
+    IconLog(text);
+}
 } // namespace
 
 void SetDiscIconReader(DiscIconReader read) {
@@ -1840,6 +1905,8 @@ void LoadIcon(Game& game, int& budget) {
                 std::fclose(out);
             }
         }
+    } else if (game.form == Game::Form::Folder || game.form == Game::Form::Nup) {
+        NoIcon(game);
     }
 }
 
