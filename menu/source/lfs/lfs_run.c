@@ -1206,6 +1206,14 @@ static const unsigned char *rom32_image(const char *saves, size_t *size) {
         memcpy(m + k + 16 + 0x200, &mode, 4);
         break;
     }
+    // (one of Super Mario 3D All-Stars' games, 010049900f546001 to 3: it is given the launch parameter its collection's menu gives)
+    static const char stars_mark[16] = "NX2ROM32-STARS1";
+    for (size_t k = 0; G && k + 16 + 4 <= *size; k++) {
+        if (memcmp(m + k, stars_mark, 16)) continue;
+        const u32 on = (G->title & ~0xFull) == 0x010049900F546000ull;
+        memcpy(m + k + 16, &on, 4);
+        break;
+    }
     static const char magic[16] = "NX2ROM32-SAVES1";
     for (size_t k = 0; k + 16 + 0x200 <= *size; k++) {
         if (memcmp(m + k, magic, 16)) continue;

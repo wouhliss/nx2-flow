@@ -1277,6 +1277,39 @@ bool WriteBeside(const Game& game) {
     return std::fclose(f) == 0 && ok;
 }
 
+std::vector<std::string> LooseFolders(const Game& game, bool unjoined, bool addons) {
+    std::vector<std::string> out;
+    if (game.form != Game::Form::Folder || game.OnUsb() || game.prepared) {
+        return out;
+    }
+    const auto look = [&](const std::string& folder) {
+        if (IsFolder(folder + "/romfs") && Exists(folder + "/romfs.bin") != unjoined) {
+            out.push_back(folder);
+        }
+    };
+    look(game.path);
+    if (!game.update_folder.empty()) {
+        look(game.update_folder);
+    }
+    if (addons) {
+        if (!game.addon_folder.empty()) { // ("dlc/romfs/": its only add-on's, at the top)
+            look(game.addon_folder);
+        }
+        for (const std::string& at : {game.path + "/aoc", game.addon_folder}) {
+            DIR* d = at.empty() ? nullptr : opendir(OnCard(at).c_str());
+            while (const dirent* e = d ? readdir(d) : nullptr) {
+                if (e->d_name[0] != '.') {
+                    look(at + "/" + e->d_name);
+                }
+            }
+            if (d) {
+                closedir(d);
+            }
+        }
+    }
+    return out;
+}
+
 std::uint64_t RomfsBytes(const std::string& card_path) {
     struct stat st;
     const std::string path = OnCard(card_path);

@@ -357,7 +357,8 @@ static void log_open(void) {
     if (open_file(card_sd, LOG_PATH, 2 | 4, &log_file)) log_file = 0;  // (write, append)
     log_at = 0;
 }
-// a line: the text, then numbers in hexadecimal where it has %x (no other conversion)
+// a line: the text, then numbers in hexadecimal where it has %x, and say_name where it has %s (no other conversion)
+static const char *say_name;  // (what %s stands for: set under the lock)
 static void say(const char *fmt, u32 a, u32 b, u32 c) {
     const u32 args[3] = {a, b, c};
     u32 n = 0, k = 0;
@@ -370,6 +371,9 @@ static void say(const char *fmt, u32 a, u32 b, u32 c) {
                 const u32 dgt = (v >> s) & 15;
                 if (dgt || started || !s) log_line[n++] = (char)(dgt < 10 ? '0' + dgt : 'a' + dgt - 10), started = 1;
             }
+        } else if (f[0] == '%' && f[1] == 's') {
+            f++;
+            for (const char *t = say_name; t && *t && n < sizeof log_line - 12; t++) log_line[n++] = *t == '\n' ? ' ' : *t;
         } else {
             log_line[n++] = *f;
         }
@@ -726,6 +730,44 @@ static u32 rom_read(u64 at, u8 *to, u32 size) {
 }
 
 // ---------------------------------------------------------------- the messages
+// ---------------------------------------------------------------- why a game ends itself (error 2162-0001 on the console, whose own
+// record of it has no registers): the requests to services that failed, and the words its SDK is given as it ends (below)
+#ifndef ROM32_HOST_TEST
+static struct {
+    u32 handle, w0, w1;  // (a session, and its service's name)
+} named[48];
+static u32 named_at;
+static void name_note(u32 h, const char *name, u32 len) {
+    u32 w[2] = {0, 0};
+    memcpy(w, name, len < 8 ? len : 8);
+    const u32 k = __atomic_fetch_add(&named_at, 1, __ATOMIC_RELAXED) % 48;
+    named[k].handle = h, named[k].w0 = w[0], named[k].w1 = w[1];
+}
+// (`cmd`: what was asked; `rc`: the kernel's answer, 0 when the service answered)
+static void failure_note(u32 h, const u8 *m, u32 type, u32 cmd, u32 rc) {
+    static u32 said;
+    if (!rc) {
+        const u8 *d = data_start((u8 *)m, 0, 0);
+        for (u32 k = 0; k < 2 && d + 12 <= m + 0x100; k++, d += 16)  // (in a domain, after its header)
+            if (rd32(d) == 0x4F434653u) {
+                rc = rd32(d + 8);
+                break;
+            }
+    }
+    if (!rc || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) >= 64) return;
+    char name[9] = {0};
+    for (u32 k = 0; k < 48; k++)
+        if (named[k].handle == h) memcpy(name, &named[k].w0, 8);
+    u8 kept[0x100];  // (the answer is in the thread's buffer, which the log's own request uses)
+    memcpy(kept, tls(), sizeof kept);
+    take();
+    say_name = name[0] ? name : "(an object)";
+    say("[rom32] failed: %s, command %x: result %x (type of message %x)\n", cmd, rc, type);
+    give();
+    memcpy(tls(), kept, sizeof kept);
+}
+#endif
+
 static void acc_note(u32 h, const u8 *name);  // (below: the save's thumbnail)
 static void sm_request(u32 h, u8 *m, u32 size, u32 *rc) {
     // sm:'s GetService, in either form: the name of the service whose session it gives
@@ -837,6 +879,11 @@ __attribute__((used)) volatile struct {
     char cfg[0x200];
     u32 mode;
 } rom32_game = {"NX2ROM32-GAME01", {0}, 0};
+// (1: the game is one of Super Mario 3D All-Stars', written by nx2-flow after its mark)
+__attribute__((used)) volatile struct {
+    char magic[16];
+    u32 on;
+} rom32_all_stars = {"NX2ROM32-STARS1", 0};
 static char saves_dir[0x200];
 static int saves_state;  // 0: not read yet; 1: served from saves_dir; -1: no folder (the title's saves, as before)
 
@@ -1065,8 +1112,7 @@ static int fs_request(u32 h, u8 *m, u32 size, u32 *rc_out) {
 }
 
 // The SDK's nn::sf::hipc::SendSyncRequest(nn::svc::Handle, void*, unsigned int): every message the game sends a service.
-__attribute__((visibility("default"))) u32 _ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvj(u32 h, void *message, u32 size) {
-    u8 *m = message;
+static u32 request(u32 h, u8 *m, u32 size) {
     const u32 type = rd32(m) & 0xFFFF;
     static u32 calls;
     if (!calls++) say("[rom32] the game's requests go through rom32 (the first: type %x, size %x)\n", type, size, 0);
@@ -1089,8 +1135,121 @@ __attribute__((visibility("default"))) u32 _ZN2nn2sf4hipc15SendSyncRequestENS_3s
     }
     return forward(h, m, size);
 }
+__attribute__((visibility("default"))) u32 _ZN2nn2sf4hipc15SendSyncRequestENS_3svc6HandleEPvj(u32 h, void *message, u32 size) {
+    u8 *m = message;
+#ifndef ROM32_HOST_TEST
+    // (what is asked, before the answer takes its place: a message in the thread's buffer, plain or in a domain)
+    const u32 type = rd32(m) & 0xFFFF;
+    u32 cmd = ~0u;
+    if (m == tls()) {
+        const u8 *d = data_start(m, 0, 0);
+        for (u32 k = 0; k < 2 && d + 12 <= m + 0x100; k++, d += 16)
+            if (rd32(d) == 0x49434653u) {
+                cmd = rd32(d + 8);
+                break;
+            }
+    }
+    const u32 rc = request(h, m, size);
+    if (m == tls() && (cmd != ~0u || rc)) failure_note(h, m, type, cmd, rc);
+    return rc;
+#else
+    return request(h, m, size);
+#endif
+}
 
 #ifndef ROM32_HOST_TEST
+// ---- the SDK's ends of a program (nn::diag::detail::AbortImpl and VAbortImpl, in each form a game may call), named here so that the
+// game's calls come through: the reason it gives is written, with the addresses its stack has in modules' code, and the SDK's own
+// function goes on with it. (A call inside the SDK may not come through here: the failed requests above are then what is left)
+static void module_say(const char *what, u32 v) {
+    u32 base, size, perm;
+    if (!query_region(v, &base, &size, &perm) || (perm & 7) != 5) return;
+    say_name = what;
+    say("[rom32] %s %x (+%x in the module at %x)\n", v, v - base, base);
+}
+static int readable(u32 v) {
+    u32 base, size, perm;
+    return v > 0x10000 && query_region(v, &base, &size, &perm) && (perm & 1);
+}
+static const char *const abort_names[] = {
+    "_ZN2nn4diag6detail9AbortImplEv",
+    "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_i",
+    "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iS3_z",
+    "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultE",
+    "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultES3_z",
+    "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_z",
+    "_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_St9__va_list",
+    "_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iS3_St9__va_list",
+};
+// frame: the call's r0 to r3, r12 and its return address; then the stack's arguments. The SDK's own function's address.
+__attribute__((used)) HIDDEN u32 nx2_abort_note(const u32 *frame, u32 which) {
+    static u32 said;
+    const u32 real = next_definition(abort_names[which]);
+    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 3) {
+        const u32 *stack = frame + 6;
+        u8 kept[0x100];
+        memcpy(kept, tls(), sizeof kept);
+        take();
+        say_name = abort_names[which];
+        say("[rom32] THE GAME ENDS ITSELF (%s), from %x\n", frame[5], 0, 0);
+        module_say("called from", frame[5]);
+        if (which) {
+            for (u32 k = 0; k < 3; k++)
+                if (readable(frame[k])) say_name = (const char *)frame[k], say(k == 0 ? "[rom32]   what: %s\n" : k == 1 ? "[rom32]   in: %s\n" : "[rom32]   file: %s\n", 0, 0, 0);
+            say("[rom32]   line %x (hexadecimal)\n", frame[3], 0, 0);
+            const int result = which >= 3 && which <= 6;
+            if (result && readable(stack[0])) say("[rom32]   result %x\n", *(const u32 *)stack[0], 0, 0);
+            const u32 words = which == 2 || which == 7 ? stack[0] : which == 4 ? stack[1] : which == 5 || which == 6 ? stack[2] : 0;
+            if (readable(words)) say_name = (const char *)words, say("[rom32]   its words: %s\n", 0, 0, 0);
+        }
+        u32 base, size, perm, lines = 0;
+        if (query_region((u32)stack, &base, &size, &perm))
+            for (const u32 *p = stack; (u32)p + 4 <= base + size && p < stack + 0x400 && lines < 24; p++) {
+                u32 b, s, a;
+                if (*p > 0x10000 && query_region(*p, &b, &s, &a) && (a & 7) == 5) module_say("on its stack:", *p), lines++;
+            }
+        give();
+        memcpy(tls(), kept, sizeof kept);
+    }
+    return real;
+}
+#define ABORT_FORM(which, name)                                                                                   \
+    __asm__(".text\n.arm\n.align 2\n.global " name "\n.type " name ", %function\n" name ":\n"                     \
+            "    push {r0-r3, r12, lr}\n    mov r0, sp\n    mov r1, #" #which "\n    bl nx2_abort_note\n"         \
+            "    cmp r0, #0\n    beq 1f\n    str r0, [sp, #16]\n    pop {r0-r3, r12, lr}\n    bx r12\n"         \
+            "1:  mov r0, #0\n    mov r1, #0\n    mov r2, #0\n    svc 0x26\n    b 1b\n.size " name ", . - " name "\n")
+ABORT_FORM(0, "_ZN2nn4diag6detail9AbortImplEv");
+ABORT_FORM(1, "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_i");
+ABORT_FORM(2, "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iS3_z");
+ABORT_FORM(3, "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultE");
+ABORT_FORM(4, "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultES3_z");
+ABORT_FORM(5, "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_z");
+ABORT_FORM(6, "_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_St9__va_list");
+ABORT_FORM(7, "_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iS3_St9__va_list");
+
+// ---- the launch parameter. Super Mario 3D All-Stars' own menu starts each of its three games with 16 bytes: the language chosen (8
+// letters at most), then two numbers (floats) for the sound's volume. Started without it, a game of it is given one here: the
+// language nn::oe says, and 1.0. Any other game's answer is the system's.
+typedef int (*PopFn)(u32 *, void *, u32);
+typedef void (*LanguageFn)(char *);  // (nn::settings::LanguageCode, 8 bytes: returned through the first argument)
+__attribute__((visibility("default"))) int _ZN2nn2oe21TryPopLaunchParameterEPjPvj(u32 *size, void *out, u32 room) {
+    const PopFn real = (PopFn)next_definition("_ZN2nn2oe21TryPopLaunchParameterEPjPvj");
+    const int had = real ? real(size, out, room) & 1 : 0;
+    static u32 given;
+    say("[rom32] the game asks for its launch parameter: %x (1: it has one), room %x\n", (u32)had, room, 0);
+    // (once: a parameter is taken away as it is read)
+    if (had || !rom32_all_stars.on || !out || !size || room < 16 || __atomic_fetch_add(&given, 1, __ATOMIC_RELAXED)) return had;
+    u8 *p = out;
+    memset(p, 0, 16);
+    const LanguageFn language = (LanguageFn)next_definition("_ZN2nn2oe18GetDesiredLanguageEv");
+    if (language) language((char *)p);
+    else memcpy(p, "en-US", 5);
+    wr32(p + 8, 0x3F800000u), wr32(p + 12, 0x3F800000u);  // (1.0f)
+    *size = 16;
+    say("[rom32] given the one its collection's menu would give: language %x %x\n", rd32(p), rd32(p + 4), 0);
+    return 1;
+}
+
 // nn::sm::GetServiceHandle(nn::svc::Handle *, const char *, unsigned): the SDK asks sm for its services here, with its own message
 // to sm (not through the function above). Done by the SDK's own; a session of fsp-srv's it gives is noted
 __attribute__((visibility("default"))) u32 _ZN2nn2sm16GetServiceHandleEPNS_3svc6HandleEPKcj(u32 *out, const char *name, u32 len) {
@@ -1117,6 +1276,7 @@ __attribute__((visibility("default"))) u32 _ZN2nn2sm16GetServiceHandleEPNS_3svc6
         add_fs(*out);
         give();
     }
+    if (!rc) name_note(*out, name, len);
     if (!rc && len >= 4) acc_note(*out, (const u8 *)name);
     return rc;
 }

@@ -2,6 +2,9 @@
 // How NSP and XCI files are found and told apart, on a PC: the library (source/library.cpp) and what reads each file's content metas
 // (source/extract.cpp's Contents) on a pretend card of tools/make_nsp_card.py's. `make nspscantest` builds it all and runs it.
 
+#include <cstring>
+#include <map>
+#include <filesystem>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -154,6 +157,78 @@ int main(int argc, char** argv) {
         Check(text.find("title_id=01000000001b0003") != std::string::npos, "a collection's update is of the game's program: " + text);
         std::ifstream main{into + "/exefs/main", std::ios::binary | std::ios::ate};
         Check(main && main.tellg() == 0x1000, "a collection's code is its update's");
+    }
+    // Loose files joined into one romfs.bin: each found in it by the console's own tables, byte for byte, then the loose ones deleted
+    {
+        namespace fs = std::filesystem;
+        const std::string at = Flow::OnCard("/loose game");
+        fs::remove_all(at);
+        fs::create_directories(at + "/romfs/a/b");
+        fs::create_directories(at + "/romfs/control");
+        std::map<std::string, std::string> want;
+        for (int k = 0; k < 300; ++k) {
+            want[(k % 3 ? k % 3 == 1 ? "a/" : "a/b/" : "") + std::string{"f"} + std::to_string(k) + ".bin"] =
+                std::string(static_cast<std::size_t>(k == 7 ? 9 << 20 : k * 37 % 5000), static_cast<char>(k));
+        }
+        want["control/control.nacp"] = "nacp";
+        const auto put = [&](const std::string& name, const std::string& data) { std::ofstream{at + "/romfs/" + name, std::ios::binary} << data; };
+        for (const auto& [name, data] : want) {
+            put(name, data);
+        }
+        put("a/.listing", "not the game's");
+        const auto wait = [&] {
+            while (!Extract::Look().finished) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            const std::string said = Extract::Look().error;
+            Extract::Clear();
+            return said;
+        };
+        std::string error;
+        Check(Extract::StartDeleteLoose({at}, error) && !wait().empty() && fs::exists(at + "/romfs/f0.bin"), "with no romfs.bin, nothing is deleted");
+        Extract::SetRomfsAlwaysInParts(false);
+        Check(Extract::StartJoin({at}, error), "loose files are joined: " + error);
+        error = wait();
+        Check(error.empty(), "loose files are joined: " + error);
+        std::ifstream in{at + "/romfs.bin", std::ios::binary};
+        const std::string rom{std::istreambuf_iterator<char>{in}, {}};
+        const auto r32 = [&](std::size_t o) { std::uint32_t v = ~0u; if (o + 4 <= rom.size()) std::memcpy(&v, rom.data() + o, 4); return v; };
+        const auto hash = [](std::uint32_t h, const std::string& n) {
+            h ^= 123456789u;
+            for (const char c : n) h = ((h >> 5) | (h << 27)) ^ static_cast<unsigned char>(c);
+            return h;
+        };
+        const auto find = [&](int table, std::uint32_t parent, const std::string& name) { // (table 0: folders, 2: files)
+            const std::uint32_t buckets = r32(8 + 16 * table), n = r32(16 + 16 * table) / 4, entries = r32(24 + 16 * table);
+            const std::uint32_t name_at = table ? 0x20 : 0x18;
+            for (std::uint32_t e = r32(buckets + 4 * (hash(parent, name) % n)); e != ~0u; e = r32(entries + e + name_at - 8)) {
+                if (r32(entries + e) == parent && rom.compare(entries + e + name_at, r32(entries + e + name_at - 4), name) == 0) return e;
+            }
+            return ~0u;
+        };
+        int same = 0;
+        for (const auto& [name, data] : want) {
+            std::uint32_t dir = 0;
+            std::size_t from = 0;
+            for (std::size_t slash; (slash = name.find('/', from)) != std::string::npos && dir != ~0u; from = slash + 1) {
+                dir = find(0, dir, name.substr(from, slash - from));
+            }
+            const std::uint32_t e = dir == ~0u ? ~0u : find(2, dir, name.substr(from));
+            const std::size_t entry = r32(0x38) + static_cast<std::size_t>(e);
+            same += e != ~0u && r32(entry + 16) == data.size() && rom.compare(0x200 + r32(entry + 8), data.size(), data) == 0;
+        }
+        Check(rom.size() > 0x200 && same == static_cast<int>(want.size()), std::to_string(same) + " of the loose files are in romfs.bin");
+        Check(rom.find(".listing") == std::string::npos && !fs::exists(at + "/.romfs.bin.joining"), "nothing else is");
+        Check(fs::exists(at + "/romfs/f0.bin"), "the loose files are left until they are to be deleted");
+        fs::resize_file(at + "/romfs.bin", rom.size() - 1);
+        Check(Extract::StartDeleteLoose({at}, error) && !wait().empty() && fs::exists(at + "/romfs/f0.bin"), "with a romfs.bin cut short, nothing is deleted");
+        fs::remove(at + "/romfs.bin");
+        Extract::SetRomfsAlwaysInParts(true);
+        Check(Extract::StartJoin({at}, error) && wait().empty() && fs::exists(at + "/romfs.bin/00"), "joined, in parts");
+        Extract::SetRomfsAlwaysInParts(false);
+        Check(Extract::StartDeleteLoose({at}, error) && wait().empty() && !fs::exists(at + "/romfs") && fs::exists(at + "/control/control.nacp"),
+              "the loose files are deleted, the control data kept");
+        fs::remove_all(at);
     }
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;

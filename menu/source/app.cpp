@@ -320,6 +320,7 @@ constexpr int kSheetSdSaves = 150;  // (the game's saves straight on the card, o
 constexpr int kSheetStandin = 151;  // (the service stand-in module, put in the game's code or not)
 constexpr int kSheetLanguage = 153;  // (the language the game is told of, game.cfg's language=; the game loader)
 constexpr int kSheetDlc = 154;       // (its add-on content, given to it or not)
+constexpr int kSheetJoinLoose = 166; // (an unpacked game's romfs/ joined into one romfs.bin: Extract::StartJoin)
 constexpr int kSheetBootCache = 165; // (what the game opens as it starts, kept in one file for its next starts: loader/runtime/bootcache.h)
 constexpr int kSheetPerfReset = 155; // (the performance options back to their defaults)
 constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: the game's own, or forced; LayeredFS)
@@ -328,7 +329,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetBootCache, kSheetJoinLoose};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -4068,6 +4069,69 @@ void App::AskUnpack(const Game& game) {
                 "Unpack", "Back");
 }
 
+void App::AskDeleteLoose() {
+    PutQuestion(Ask::DeleteLoose, "Delete the loose files?",
+                "The game now reads its files from romfs.bin. The separate files in its romfs/ folders are no longer used and can be deleted "
+                "to free space. This can't be undone. Test the game first if you want to be sure: this question is also in the game's "
+                "options, Start > Join loose files.",
+                "Delete", "Keep", true);
+}
+
+void App::BeginLoose(const Game& game, bool remove) {
+    std::vector<std::string> folders = LooseFolders(game, !remove, true);
+    for (std::string& f : folders) {
+        f = OnCard(f);
+    }
+    std::string error = "nothing to do";
+    if (folders.empty() || !(remove ? Extract::StartDeleteLoose(folders, error) : Extract::StartJoin(folders, error))) {
+        Notice("Could not start: " + error, true);
+        return;
+    }
+    unpacking = game;
+    unpack_into = game.path;
+    loose_job = remove ? 2 : 1;
+    Platform::KeepAwake(true);
+    unpack_since = time;
+    mode = Mode::Unpack;
+}
+
+void App::FinishLoose(const Extract::Progress& p) {
+    const bool removed = loose_job == 2;
+    loose_job = 0;
+    if (!p.error.empty() && p.error != "canceled") {
+        PutQuestion(Ask::Told, removed ? "Could not delete the loose files" : "Could not join the files", p.error + ".", "OK", "Back", true);
+        return;
+    }
+    if (!p.error.empty()) {
+        Notice("Canceled: nothing was changed");
+        return;
+    }
+    if (!removed) { // (of no more use: there are no loose files for it to hold)
+        for (const char* name : {"/boot-cache.bin", "/boot-cache.tmp", "/boot-cache.stale"}) {
+            std::remove(OnCard(unpacking.Folder() + name).c_str());
+        }
+    }
+    std::remove(OnCard(std::string{kCache} + "/library.txt").c_str());
+    const std::string path = unpacking.path;
+    Rescan();
+    bool found = false;
+    for (std::size_t k = 0; k < games.size(); ++k) {
+        if (games[k].path == path) {
+            selected = static_cast<int>(k);
+            position = static_cast<float>(selected);
+            lap = 0;
+            found = true;
+        }
+    }
+    if (removed) {
+        Notice("Loose files deleted");
+    } else if (found) {
+        AskDeleteLoose();
+    } else {
+        Notice("Files joined into romfs.bin");
+    }
+}
+
 void App::BeginUnpack() {
     std::string name = FolderNameFor(unpacking.title, unpacking.id.empty() ? std::string{"game"} : unpacking.id);
     std::string into = games_folder + "/" + name;
@@ -4106,8 +4170,13 @@ void App::UpdateUnpack(const Input& in) {
         FinishUnpack(p);
         return;
     }
+    if (in.b && loose_job == 2) {
+        return; // (one request to the system: it can't be stopped)
+    }
     if (in.b) {
-        if (dumping) {
+        if (loose_job) {
+            PutQuestion(Ask::StopUnpack, "Cancel joining?", "The unfinished romfs.bin is deleted. The game's own files stay as they are.", "Cancel joining", "Continue", true);
+        } else if (dumping) {
             PutQuestion(Ask::StopUnpack, "Cancel backup?", "Partial files will be deleted.", "Cancel backup", "Continue", true);
         } else {
             PutQuestion(Ask::StopUnpack, "Cancel unpacking?", "Partial files will be deleted and the source archive kept.", "Cancel unpack", "Continue", true);
@@ -4119,6 +4188,10 @@ void App::FinishUnpack(const Extract::Progress& p) {
     Platform::KeepAwake(false);
     Extract::Clear();
     mode = Mode::Shelf;
+    if (loose_job) {
+        FinishLoose(p);
+        return;
+    }
     const bool prepared = unpack_prepare || unpack_prepare64;
     unpack_prepare = unpack_prepare64 = false;
     if (dumping) {
@@ -5025,6 +5098,12 @@ Request App::UpdateAsk(const Input& in) {
     case Ask::Unpack:
         BeginUnpack();
         break;
+    case Ask::JoinLoose:
+    case Ask::DeleteLoose:
+        if (game) {
+            BeginLoose(*game, what == Ask::DeleteLoose);
+        }
+        break;
     case Ask::Dump:
         BeginDump(false);
         break;
@@ -5585,8 +5664,16 @@ std::vector<App::Row> App::SheetRows() {
              "The language this game is told the console has. Default: the one in Settings. System: what the game nx2-flow is open over "
              "answers. The game must have the language.",
              true});
+        if (const std::vector<std::string> loose = LooseFolders(*game, true), done = LooseFolders(*game, false); !loose.empty() || !done.empty()) {
+            add(kCatStart, kSheetJoinLoose,
+                {"Join loose files", !loose.empty() ? "Not joined" : "Joined (the loose files are still here)",
+                 !loose.empty() ? "This game was unpacked as thousands of separate files, and the console spends most of a loading screen finding "
+                                  "them by name. A puts them back into one file, romfs.bin, as they were before the game was unpacked. Takes several "
+                                  "minutes, and until the separate files are deleted, as much free space as they take."
+                                : "The game reads romfs.bin now, and no longer needs the loose files. A deletes them to free space (asked first)."});
+        }
         // (only for a game with loose files: the others have none to keep together)
-        if (game->form == Game::Form::Folder && (IsFolder(game->path + "/romfs") || (!game->update_folder.empty() && IsFolder(game->update_folder + "/romfs")))) {
+        if (game->form == Game::Form::Folder && !LooseFolders(*game, true).empty()) {
             struct stat kept {};
             const bool made = stat(OnCard(folder + "/boot-cache.bin").c_str(), &kept) == 0;
             add(kCatStart, kSheetBootCache,
@@ -6232,6 +6319,17 @@ void App::ChangeSheet(int row, int dir, bool press) {
                     Notice("Downloading its cover...");
                 }
             }
+        }
+        break;
+    case kSheetJoinLoose:
+        if (!LooseFolders(*game, true).empty()) {
+            PutQuestion(Ask::JoinLoose, "Join the loose files?",
+                        "Copies this game's separate files (and its update's and DLC's) into one romfs.bin each. Needs as much free space as "
+                        "they take, and several minutes: keep the console on. The separate files are not changed; you are asked "
+                        "afterward whether to delete them. RomFS mods still work.",
+                        "Join", "Back");
+        } else {
+            AskDeleteLoose();
         }
         break;
     case kSheetBootCache: {
@@ -13865,7 +13963,7 @@ void App::DrawUnpack(Canvas& c) {
     const int W = c.Width();
     const int w = 860, x = (W - w) / 2, y = 150, h = 330;
     c.FillRoundRect(x, y, w, h, 16, kColBg);
-    DrawGameHead(c, x, y, w, unpacking, !dumping ? unpack_prepare ? "Preparing the 32-bit game" : unpack_prepare64 ? "Preparing for LayeredFS" : "Unpacking for LayeredFS" : dump_xci ? "Backing up game card" : "Backing up game card for LayeredFS");
+    DrawGameHead(c, x, y, w, unpacking, loose_job ? (loose_job == 2 ? "Deleting the loose files" : "Joining the loose files") : !dumping ? unpack_prepare ? "Preparing the 32-bit game" : unpack_prepare64 ? "Preparing for LayeredFS" : "Unpacking for LayeredFS" : dump_xci ? "Backing up game card" : "Backing up game card for LayeredFS");
     const Extract::Progress p = Extract::Look();
     const double part = p.total ? std::min(1.0, static_cast<double>(p.done) / static_cast<double>(p.total)) : 0.0;
     int ty = y + 96 + 46;
@@ -13887,10 +13985,12 @@ void App::DrawUnpack(Canvas& c) {
             said += "   about " + (left >= 60 ? std::to_string(left / 60) + " min" : std::to_string(left) + " s") + " left";
         }
     }
-    font.Draw(c, x + 34, ty, said, 17, kColTextDim);
+    font.Draw(c, x + 34, ty, loose_job == 2 ? std::string{"This can take several minutes."} : said, 17, kColTextDim);
     ty += 30;
     font.Draw(c, x + 34, ty, font.TruncateFront(unpack_into + (dumping && dump_xci ? "" : "/"), 15, w - 68), 15, kColTextDim);
-    DrawHints(c, {{"B", "Cancel"}});
+    if (loose_job != 2) {
+        DrawHints(c, {{"B", "Cancel"}});
+    }
 }
 
 void App::DrawBusy(Canvas& c) {

@@ -1340,6 +1340,75 @@ static u32 loose_open(u32 rom, u64 at, FsFile *file) {
 static u64 opened_at, unpacked_count, unpacked_bytes, unpacked_ticks;  // (opened_at: when the loader began to open the game)
 static u64 since_opened(void) { return armTicksToNs(armGetSystemTick() - opened_at) / 1000000; }
 
+// What a loose file costs on this card, measured once as the game starts (well under a second), so that a log says which part is slow:
+// finding a file by its name in the folder that has the most, at its first, middle and last place in the card's list and once more,
+// in a folder of a few files, and reads at scattered places of one file already open.
+static u64 loose_name(const Rom *r, u64 at) {  // (where its name begins: after the folder's path, the same for all of a folder)
+    u64 name = at;
+    for (u64 k = at; r->loose[k]; k++)
+        if (r->loose[k] == '/') name = k + 1;
+    return name;
+}
+static u64 probe_open(FsFileSystem *sd, const char *path) {
+    FsFile f;
+    const u64 began = armGetSystemTick();
+    if (nx2_fs_open_file(sd, path, FsOpenMode_Read, &f)) return 0;
+    const u64 took = armGetSystemTick() - began;
+    nx2_fs_file_close(&f);
+    return armTicksToNs(took) / 1000;
+}
+static void loose_probe(FsFileSystem *sd) {
+    const Rom *r = &roms[0];
+    if (!r->loose || !r->nfiles) return;
+    u32 *many = calloc(r->ndirs, sizeof *many);
+    if (!many) return;
+    u32 most = 0, few = NONE;
+    const Ent *big = NULL;
+    for (u32 k = 0; k < r->nfiles; k++) {
+        const Ent *e = &r->files[k];
+        if (e->kind != 2) continue;
+        if (++many[e->dir] > many[most]) most = e->dir;
+        if (!big || e->size > big->size) big = e;
+    }
+    for (u32 d = 0; d < r->ndirs; d++)
+        if (many[d] && many[d] <= 4) few = d;
+    // (the folder's files are on the card in the order their paths were listed in; an update's may be in a folder of its own)
+    u64 first = ~0ull, last = 0, middle = 0, small = ~0ull;
+    for (u32 k = 0; k < r->nfiles; k++) {
+        const Ent *e = &r->files[k];
+        if (e->kind == 2 && e->dir == most && e->at > last) last = e->at;
+        if (e->kind == 2 && e->dir == few) small = e->at;
+    }
+    const u64 folder = big ? loose_name(r, last) - last : 0;
+    for (u32 k = 0; k < r->nfiles; k++) {
+        const Ent *e = &r->files[k];
+        if (e->kind == 2 && e->dir == most && !strncmp(r->loose + e->at, r->loose + last, folder) && e->at < first) first = e->at;
+    }
+    for (u32 k = 0; k < r->nfiles; k++) {
+        const Ent *e = &r->files[k];
+        if (e->kind == 2 && e->dir == most && e->at >= first && e->at <= first + (last - first) / 2 && e->at > middle) middle = e->at;
+    }
+    if (big && middle) {
+        nx2_log("[probe] a folder of %u files, %s\n", (u64)many[most], r->loose + last);
+        const u64 t_last = probe_open(sd, r->loose + last), t_first = probe_open(sd, r->loose + first), t_middle = probe_open(sd, r->loose + middle),
+                  t_again = probe_open(sd, r->loose + last), t_small = small != ~0ull ? probe_open(sd, r->loose + small) : 0;
+        nx2_log("[probe] to open its first file %u us, its middle one %u us, its last %u us, the last again %u us\n", t_first, t_middle, t_last, t_again);
+        nx2_log("[probe] to open one of a folder of %u files %u us\n", (u64)(few != NONE ? many[few] : 0), t_small);
+        static u8 piece[16 << 10];
+        FsFile f;
+        if (big->size > 64 * sizeof piece && !nx2_fs_open_file(sd, r->loose + big->at, FsOpenMode_Read, &f)) {
+            const u64 began = armGetSystemTick(), step = big->size / 64;
+            u64 got = 0;
+            u32 bad = 0;
+            for (u32 k = 0; k < 64; k++) bad += nx2_fs_file_read(&f, (s64)(((k * 37u) % 64u) * step), piece, sizeof piece, &got) != 0;
+            nx2_log("[probe] 64 reads of 16 KB at scattered places of one open file of %u MB: %u us each (%u failed)\n", big->size >> 20,
+                    armTicksToNs(armGetSystemTick() - began) / 64000, (u64)bad);
+            nx2_fs_file_close(&f);
+        }
+    }
+    free(many);
+}
+
 // the cache of an earlier start opened, when it is of these very files; else what this start opens is noted
 static void boot_open(FsFileSystem *sd) {
     char off[8];
@@ -2819,6 +2888,7 @@ int nx2_game_open(const char *path) {
     }
     free(lay_entries), lay_entries = NULL;
     if (lay_foreign) nx2_log("[game] %u files left in its folders by a computer or a copying program (.listing, .DS_Store...) aren't the game's: left out\n", (u64)lay_foreign);
+    if (boot_paths) loose_probe(nup.sd);
     if (boot_paths) boot_open(nup.sd);
     heaps_read();
     for (u32 i = 0; i < rom_count; i++) rom_trim(&roms[i]);

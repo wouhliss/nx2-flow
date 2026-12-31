@@ -64,6 +64,13 @@ bool NupPrepareSize(const std::vector<Nup::Part>& parts, std::uint64_t& size, st
 bool StartPrepare(const std::string& nsp, const std::string& update, const std::string& keys, const std::string& into, std::uint64_t want,
                   std::string& error, bool code64 = false);
 
+/// The loose files of unpacked folders (each <folder>/romfs/) joined into <folder>/romfs.bin, which every reader takes in their
+/// place: the game then opens one file, not thousands. The loose files are left as they are; what computers leave in folders
+/// (loose_names.h) isn't taken. Nothing is made unless all of them are.
+bool StartJoin(const std::vector<std::string>& folders, std::string& error);
+/// Those loose files deleted, each folder's only when its romfs.bin is whole (it can't be stopped).
+bool StartDeleteLoose(const std::vector<std::string>& folders, std::string& error);
+
 /// The games in an NSP or a game card's dump (a collection's card has several): read with the keys, at once.
 struct Title {
     std::uint64_t title{};

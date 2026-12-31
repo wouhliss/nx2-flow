@@ -27,6 +27,7 @@
 #include "lz4b.h"
 #include "zstd.h"
 #include "kind.h"
+#include "../../loader/runtime/loose_names.h"
 
 namespace Extract {
 namespace {
@@ -3041,6 +3042,273 @@ void RunXci(std::string into) {
     g_progress.stage = ok ? "Done" : "Canceled";
 }
 
+// ---------------------------------------------------------------------------------------------
+// An unpacked game's loose files (romfs/) joined into its romfs.bin. Each loose file the game opens is looked up on the card by its
+// name: a game of thousands of small files spends most of its loading there, not reading (a console's logs, 2026-12-31).
+
+struct LooseFile {
+    std::string path; // (as the C library takes it)
+    u64 size;
+};
+
+/// Every file under `at`, by its path from there. False, with `error`, when a folder can't be read to its end.
+bool ListLoose(const std::string& at, const std::string& prefix, std::map<std::string, std::pair<u64, u32>>& files,
+               std::vector<LooseFile>& from, std::string& error, int depth = 0) {
+    if (g_cancel) {
+        return false;
+    }
+    if (depth > 24) {
+        error = at + ": too many folders in one another";
+        return false;
+    }
+    std::vector<std::string> subs;
+    const auto take = [&](const char* name, bool folder, u64 size) {
+        if (folder) {
+            subs.emplace_back(name);
+        } else if (!loose_name_foreign(name)) {
+            files[prefix + name] = {size, static_cast<u32>(from.size())};
+            from.push_back({at + "/" + name, size});
+        }
+    };
+#ifdef __SWITCH__
+    // (the card's own listing, which has each file's size: asked by stat, each would be one more look-up by name)
+    FsFileSystem* fs = nullptr;
+    char inside[FS_MAX_PATH];
+    FsDir dir;
+    if (fsdevTranslatePath(at.c_str(), &fs, inside) != 0 ||
+        R_FAILED(fsFsOpenDirectory(fs, inside, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir))) {
+        error = "could not open the folder " + at;
+        return false;
+    }
+    std::vector<FsDirectoryEntry> entries(64);
+    for (;;) {
+        s64 got = 0;
+        if (R_FAILED(fsDirRead(&dir, &got, entries.size(), entries.data()))) {
+            fsDirClose(&dir);
+            error = "could not read the folder " + at;
+            return false;
+        }
+        if (got <= 0) {
+            break;
+        }
+        for (s64 k = 0; k < got; ++k) {
+            take(entries[k].name, entries[k].type == FsDirEntryType_Dir, static_cast<u64>(entries[k].file_size));
+        }
+    }
+    fsDirClose(&dir);
+#else
+    DIR* d = opendir(at.c_str());
+    if (!d) {
+        error = "could not open the folder " + at;
+        return false;
+    }
+    while (const dirent* e = readdir(d)) {
+        struct stat st;
+        if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) {
+            continue;
+        }
+        if (stat((at + "/" + e->d_name).c_str(), &st) != 0) {
+            closedir(d);
+            error = "could not read " + at + "/" + e->d_name;
+            return false;
+        }
+        take(e->d_name, S_ISDIR(st.st_mode), static_cast<u64>(st.st_size));
+    }
+    closedir(d);
+#endif
+    for (const std::string& sub : subs) {
+        if (!ListLoose(at + "/" + sub, prefix + sub + "/", files, from, error, depth + 1)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// One loose file's bytes written: exactly as many as it was listed with.
+bool CopyLoose(const LooseFile& file, Out& out, std::vector<u8>& block, std::string& error) {
+    if (!file.size) {
+        return true;
+    }
+    std::FILE* f = std::fopen(file.path.c_str(), "rb");
+    if (!f) {
+        error = "could not open " + file.path;
+        return false;
+    }
+    std::setvbuf(f, nullptr, _IONBF, 0);
+    u64 left = file.size;
+    bool ok = true;
+    while (ok && left && !g_cancel) {
+        const std::size_t want = static_cast<std::size_t>(std::min<u64>(left, block.size()));
+        if (std::fread(block.data(), 1, want, f) != want) {
+            error = "could not read " + file.path;
+            ok = false;
+        } else if (!out.Write(block.data(), want)) {
+            error = "could not write romfs.bin (check free SD card space)";
+            ok = false;
+        }
+        left -= want;
+    }
+    std::fclose(f);
+    return ok && !g_cancel;
+}
+
+void Finished(bool ok, const std::string& error) {
+    std::lock_guard lock{g_mutex};
+    g_progress.running = false;
+    g_progress.finished = true;
+    g_progress.done = g_done;
+    g_progress.error = ok ? std::string{} : (g_cancel ? std::string{"canceled"} : error);
+    g_progress.stage = ok ? "Done" : "Canceled";
+}
+
+constexpr const char* kJoining = "/.romfs.bin.joining";
+
+void RunJoin(std::vector<std::string> folders) {
+    struct Job {
+        std::string folder;
+        std::vector<LooseFile> from;
+        RomLayout layout;
+    };
+    std::vector<Job> jobs;
+    std::string error;
+    u64 total = 0;
+    bool ok = true;
+    Stage("Listing the loose files...");
+    for (const std::string& folder : folders) {
+        Job job;
+        job.folder = folder;
+        RemoveTree(folder + kJoining); // (what an earlier try left, cut short)
+        std::map<std::string, std::pair<u64, u32>> files;
+        ok = ListLoose(folder + "/romfs", "", files, job.from, error) && LayOut(files, job.layout, error);
+        if (!ok) {
+            break;
+        }
+        if (files.empty()) {
+            continue;
+        }
+        total += job.layout.size;
+        jobs.push_back(std::move(job));
+    }
+    if (ok && jobs.empty()) {
+        error = "no loose files found";
+        ok = false;
+    }
+    if (ok) {
+        const u64 free = FreeSpace(jobs[0].folder), need = total + (64ull << 20);
+        if (free && free < need) {
+            error = "needs " + std::to_string(need >> 20) + " MB free on the SD card, which has " + std::to_string(free >> 20) + " MB";
+            ok = false;
+        }
+        std::lock_guard lock{g_mutex};
+        g_progress.total = total;
+    }
+    std::vector<u8> block(ok ? 4u << 20 : 0);
+    std::size_t made = 0;
+    for (Job& job : jobs) {
+        if (!ok) {
+            break;
+        }
+        Stage("Joining " + std::to_string(job.from.size()) + " files into romfs.bin");
+        const std::string work = job.folder + kJoining;
+        {
+            Out out;
+            ok = (RomfsInParts(job.folder, job.layout.size) ? out.OpenParts(work, kRomfsPart) : out.Open(work)) &&
+                 out.Write(job.layout.head.data(), job.layout.head.size());
+            u64 at = 0;
+            for (const RomLayout::Piece& piece : job.layout.order) {
+                if (!ok) {
+                    break;
+                }
+                ok = out.Zeros(piece.offset - at) && CopyLoose(job.from[piece.source], out, block, error);
+                at = piece.offset + piece.size;
+            }
+            ok = ok && out.Write(job.layout.tail.data(), job.layout.tail.size());
+            ok = out.Close() && ok && out.written == job.layout.size;
+        }
+        if (!ok && error.empty()) {
+            error = "could not write romfs.bin (check free SD card space)";
+        }
+        ok = ok && !g_cancel;
+        if (!ok) {
+            RemoveTree(work);
+        } else {
+            ++made;
+        }
+    }
+    // (each is given its name only once all are whole: the game never runs with half of them)
+    for (std::size_t k = 0; k < made; ++k) {
+        const std::string work = jobs[k].folder + kJoining;
+        if (ok && rename(work.c_str(), (jobs[k].folder + "/romfs.bin").c_str()) != 0) {
+            error = "could not give romfs.bin its name";
+            ok = false;
+        }
+        if (!ok) {
+            RemoveTree(work);
+        }
+    }
+    Finished(ok, error);
+}
+
+/// Whether a folder's romfs.bin (one file, or its parts) is as long as its own header says.
+bool RomfsWhole(const std::string& path) {
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) {
+        return false;
+    }
+    u64 size = 0;
+    std::string first = path;
+    if (S_ISDIR(st.st_mode)) {
+        first += "/00";
+        for (int k = 0; k < kRomfsMostParts; ++k) {
+            char name[8];
+            std::snprintf(name, sizeof name, "/%02d", k);
+            if (stat((path + name).c_str(), &st) != 0) {
+                break;
+            }
+            size += static_cast<u64>(st.st_size);
+        }
+    } else {
+        size = static_cast<u64>(st.st_size);
+    }
+    u8 head[0x50];
+    std::FILE* f = std::fopen(first.c_str(), "rb");
+    const bool read = f && std::fread(head, 1, sizeof head, f) == sizeof head;
+    if (f) {
+        std::fclose(f);
+    }
+    return read && Rd64(head) == 0x50 && Rd64(head + 0x38) + Rd64(head + 0x40) == size;
+}
+
+void RunDeleteLoose(std::vector<std::string> folders) {
+    std::string error;
+    bool ok = true;
+    for (const std::string& folder : folders) {
+        const std::string loose = folder + "/romfs";
+        if (!RomfsWhole(folder + "/romfs.bin")) {
+            error = "romfs.bin is not whole in " + folder + ": the loose files are kept";
+            ok = false;
+            break;
+        }
+        // (a dump's control data and icon may be among them, where the menu looks for the game's name and picture: kept)
+        struct stat st;
+        if (stat((loose + "/control").c_str(), &st) == 0 && stat((folder + "/control").c_str(), &st) != 0) {
+            rename((loose + "/control").c_str(), (folder + "/control").c_str());
+        }
+        Stage("Deleting the loose files...");
+#ifdef __SWITCH__
+        ok = R_SUCCEEDED(fsdevDeleteDirectoryRecursively(loose.c_str())); // (one request to the system for them all)
+#else
+        RemoveTree(loose);
+        ok = stat(loose.c_str(), &st) != 0;
+#endif
+        if (!ok) {
+            error = "could not delete all of " + loose;
+            break;
+        }
+    }
+    Finished(ok, error);
+}
+
 bool Begin(std::string& error) {
     std::lock_guard lock{g_mutex};
     if (g_progress.running) {
@@ -3065,6 +3333,22 @@ bool StartNup(const std::vector<Nup::Part>& parts, const std::string& into, std:
         return false;
     }
     g_thread = std::thread{RunNup, parts, into};
+    return true;
+}
+
+bool StartJoin(const std::vector<std::string>& folders, std::string& error) {
+    if (!Begin(error)) {
+        return false;
+    }
+    g_thread = std::thread{RunJoin, folders};
+    return true;
+}
+
+bool StartDeleteLoose(const std::vector<std::string>& folders, std::string& error) {
+    if (!Begin(error)) {
+        return false;
+    }
+    g_thread = std::thread{RunDeleteLoose, folders};
     return true;
 }
 
