@@ -134,6 +134,8 @@ jobs:
             - A 32-bit game in place of a 64-bit title is no longer given that title's system resource size (Super Mario 3D
               All-Stars; not known yet to be enough).
             - The game's log says how long the start took, up to the first picture.
+            - Icons are looked for deeper in unpacked games and NUP files. A game that still has none is described in
+              `/nx2-flow/cache/icons.txt`: send that file with a report.
 
             The fixes from the logs are not all tried on a console yet. If a game still ends at once, turn on **Detailed log**
             in its options (Troubleshooting), start it again and report its `crash.txt` and `/nx2-flow/menu-log.txt`.
