@@ -1049,17 +1049,23 @@ static char *loose_add(Rom *r, const char *text, u64 len) {
     r->loose_size += len + 1;
     return at;
 }
+static u32 lay_failed;  // (folders that couldn't be listed whole, and names left out: said, as the game then lacks files)
 static int lay_card(Rom *r, FsFileSystem *sd, const char *path, u32 to, int depth) {
     static char open_path[FS_MAX_PATH];
     if (depth > 24) return 0;
     memset(open_path, 0, sizeof open_path);
     strncpy(open_path, path, sizeof open_path - 1);
     FsDir dir;
-    if (fsFsOpenDirectory(sd, open_path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)) return depth ? -1 : 1;  // (1: no such folder)
+    if (fsFsOpenDirectory(sd, open_path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)) {
+        if (depth && lay_failed++ < 8) nx2_log("[game] the folder %s couldn't be opened: its files are left out\n", path);
+        return depth ? -1 : 1;  // (1: no such folder)
+    }
     static FsDirectoryEntry entries[16];
     for (;;) {
         s64 got = 0;
-        if (fsDirRead(&dir, &got, 16, entries) || got <= 0) break;
+        const Result listed = fsDirRead(&dir, &got, 16, entries);
+        if (listed && lay_failed++ < 8) nx2_log("[game] the folder %s couldn't be listed to its end (%x): files of it are left out\n", path, (u64)listed);
+        if (listed || got <= 0) break;
         for (s64 e = 0; e < got; e++) {
             const u64 len = strlen(entries[e].name), path_len = strlen(path);
             if (path_len + 1 + len >= FS_MAX_PATH) continue;
@@ -1223,7 +1229,10 @@ u32 nx2_game_aoc_index(u32 which) { return which + 1 < rom_count ? roms[which + 
 u64 nx2_game_aoc_size(u32 which) { return which + 1 < rom_count ? roms[which + 1].size : 0; }
 
 // The card's files that are laid over the game's, a few kept open: the one read longest ago is closed for the next.
-#define OPEN 6
+// (32: a game that loads with several threads goes back and forth between more files than the 6 kept before, and each opened
+// again is looked for by name in a folder of thousands.)
+#define OPEN 32
+static u64 loose_opens, loose_open_ticks, loose_bytes, loose_read_ticks;
 static struct {
     FsFile file;
     u64 at, age;
@@ -1248,10 +1257,16 @@ static u32 loose_read(u32 rom, u64 which, u64 offset, u8 *to, u64 size) {
     if (slot < 0) {
         slot = oldest;
         if (kept[slot].open) nx2_fs_file_close(&kept[slot].file), kept[slot].open = 0;
+        const u64 began = armGetSystemTick();
         rc = nup.sd && rom < NX2_ROM_IMAGES && roms[rom].loose ? nx2_fs_open_file(nup.sd, roms[rom].loose + which, FsOpenMode_Read, &kept[slot].file) : 0x2EE202u;
         if (!rc) kept[slot].open = 1, kept[slot].at = which, kept[slot].rom = rom;
+        loose_open_ticks += armGetSystemTick() - began;
+        if (++loose_opens % 1000 == 0 && loose_opens <= 40000)
+            nx2_log_soon("[rom] loose files: %u opened on the card so far, in %u ms; %u MB read from them, in %u ms\n", loose_opens,
+                         armTicksToNs(loose_open_ticks) / 1000000, loose_bytes >> 20, armTicksToNs(loose_read_ticks) / 1000000);
     }
     u64 done = 0;
+    const u64 read_began = armGetSystemTick();
     while (!rc && done < size) {
         const u64 take = (size - done) < (4u << 20) ? (size - done) : (4u << 20);
         u64 got = 0;
@@ -1259,6 +1274,7 @@ static u32 loose_read(u32 rom, u64 which, u64 offset, u8 *to, u64 size) {
         if (!rc && got != take) rc = 0x2EE202u;
         done += take;
     }
+    loose_read_ticks += armGetSystemTick() - read_began, loose_bytes += done;
     if (!rc) kept[slot].age = ++kept_clock;
     nx2_fs_unlock(&kept_lock);
     return rc;

@@ -54,6 +54,11 @@ jobs:
           gcc -O2 -Wall -Wextra -o /tmp/xmod_test loader/tests/xmod_test.c
           /tmp/xmod_test
 
+      - name: Test what is read of a console's error report
+        run: |
+          gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/erpt_test loader/tests/erpt_test.c
+          /tmp/erpt_test
+
   host-tests-sanitized:
     name: Host tests (address + undefined sanitizers)
     runs-on: ubuntu-latest

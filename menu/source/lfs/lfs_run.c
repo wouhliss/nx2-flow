@@ -14,6 +14,9 @@
 #include "lfs_core.h"
 #include "lfs_donor.h"
 #include "lfs_run.h"
+#ifndef NX2FLOW_SWITCH1
+#include "erpt_last.h"
+#endif
 
 #ifndef NX2FLOW_VERSION
 #define NX2FLOW_VERSION "dev"
@@ -403,6 +406,20 @@ int lfs_put_back(char *msg, size_t size) {
     log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
     say("nx2-flow " NX2FLOW_VERSION "\n");
     say("putting back what an earlier start moved\n");
+#ifndef NX2FLOW_SWITCH1
+    // (A game that closes before its modules run leaves no word of why: the console's own record of the newest fault since that
+    // start, which the state file's time tells. It may be another program's: the record's ProgramId is the title's when it isn't)
+    struct stat started;
+    if (!stat(FLOW_STATE, &started)) {
+        char record[160];
+        static char more[6000];
+        const int fault = erpt_last(record, sizeof record, more, sizeof more, (s64)started.st_mtime, 0);
+        if (fault > 0) {
+            say("the console's newest record of a program's fault since that start: %s\n", record);
+            if (log_file) fputs(more, log_file);
+        } else say(fault ? "the console's records of faults couldn't be asked\n" : "the console recorded no fault since that start\n");
+    }
+#endif
     const int a = flow_put_back();
     const int b = put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
