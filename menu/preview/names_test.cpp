@@ -198,6 +198,22 @@ int main(int argc, char** argv) {
         asked += Icon(url);
     }
     Check(asked == 0, "not asked for twice");
+
+    std::printf("-- covers\n");
+    Flow::Game stars;
+    stars.form = Flow::Game::Form::Folder;
+    stars.id = "010049900f546003", stars.title_id = 0x010049900F546003;
+    Check(!Covers::HasFile(stars), "no cover yet");
+    Put(card / "nx2-flow/covers/full/010049900f546000.jpg", wide);
+    Covers::Reset();
+    int budget = 1;
+    Check(Covers::HasFile(stars) && Covers::Get(stars, budget), "a collection's program has the collection's cover");
+    Put(card / "nx2-flow/covers/ids.txt", Str("010049900f546000=AVP3A\n"));
+    Covers::Reset();
+    Check(Covers::CodeFor(stars) == "AVP3A", "and its GameTDB code");
+    Put(card / "nx2-flow/covers/full/010049900f546003.jpg", wide), fs::remove(card / "nx2-flow/covers/full/010049900f546000.jpg");
+    Covers::Reset();
+    Check(Covers::HasFile(stars), "a cover under its own id is still found");
     Covers::Stop();
     std::printf(g_failed ? "%d FAILED\n" : "all held\n", g_failed);
     return g_failed != 0;

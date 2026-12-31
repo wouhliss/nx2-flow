@@ -90,6 +90,23 @@ void ReadCodes() {
     }
 }
 
+/// The title ids a game's cover may be filed under, its own first. A collection's programs have ids of their own (Super Mario 3D
+/// All-Stars unpacked is 010049900f546003), and a Switch 2 Edition may (04..001): the cover is the game's, 010049900f546000.
+std::vector<std::string> IdsFor(const std::string& id) {
+    std::vector<std::string> ids{id};
+    if (id.size() == 16 && id.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
+        const unsigned long long number = std::strtoull(id.c_str(), nullptr, 16);
+        for (const unsigned long long other : {number & ~0xFFFull, static_cast<unsigned long long>(Nup::ListedId(number))}) {
+            char text[24];
+            std::snprintf(text, sizeof text, "%016llx", other);
+            if (other != number && std::find(ids.begin(), ids.end(), text) == ids.end()) {
+                ids.push_back(text);
+            }
+        }
+    }
+    return ids;
+}
+
 /// The names a game's cover may have, the likeliest first.
 std::vector<std::string> NamesFor(const Flow::Game& game) {
     std::vector<std::string> names;
@@ -97,8 +114,10 @@ std::vector<std::string> NamesFor(const Flow::Game& game) {
         names.push_back(code);
     }
     if (!game.id.empty()) {
-        names.push_back(game.id);
-        names.push_back(Upper(game.id));
+        for (const std::string& id : IdsFor(game.id)) {
+            names.push_back(id);
+            names.push_back(Upper(id));
+        }
     }
     if (!game.cover_code.empty() && std::find(names.begin(), names.end(), game.cover_code) == names.end()) {
         names.push_back(game.cover_code); // (a plugin's game's own code, when one was typed over it)
@@ -810,9 +829,11 @@ std::string CodeFor(const Flow::Game& game) {
     if (!id.empty()) {
         std::lock_guard lock{g_codes_mutex};
         ReadCodes();
-        for (const std::string& key : {id, Upper(id)}) {
-            if (const auto it = g_codes.find(key); it != g_codes.end() && !it->second.empty()) {
-                return it->second;
+        for (const std::string& one : IdsFor(id)) {
+            for (const std::string& key : {one, Upper(one)}) {
+                if (const auto it = g_codes.find(key); it != g_codes.end() && !it->second.empty()) {
+                    return it->second;
+                }
             }
         }
     }
