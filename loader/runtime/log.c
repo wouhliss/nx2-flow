@@ -247,6 +247,8 @@ static void writer_main(void *arg) {
         void nx2_program_step(void);  // (program.c: what a collection's menu asked for, written for nx2-flow)
         nx2_program_step();
 #ifdef __SWITCH2__
+        void nx2_jit_step(void);  // (jit.c: what a game that makes code needs, done on this thread)
+        nx2_jit_step();
         if (!q) nx2_patches_step(), nx2_keep_step(), nx2_hhboost_step(nx2_handheld);
 #else
         if (!q) nx2_patches_step(), nx2_keep_step(), nx2_hhboost_step(-1);  // (the Switch 1's loader: docked or not, not asked)

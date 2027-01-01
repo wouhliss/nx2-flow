@@ -828,6 +828,11 @@ void *nx2_override(const char *name) {
         void *nx2_program_override(const char *name);  // (program.c: a collection's programs)
         v = nx2_program_override(name);
         if (v) return v;
+#ifdef __SWITCH2__
+        void *nx2_jit_override(const char *name);  // (jit.c: a game that makes code as it runs)
+        v = nx2_jit_override(name);
+        if (v) return v;
+#endif
 #endif
         v = nx2_peek_override(name);
         if (v) return v;

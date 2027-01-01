@@ -30,6 +30,10 @@ jobs:
         working-directory: menu
         run: make nspscantest
 
+      - name: Build and run the code generation test (synthetic)
+        working-directory: menu
+        run: make jittest
+
       - name: Build the other host tests
         working-directory: menu
         run: make nacptest namestest copytest diagtest healthtest lz4btest compattest
@@ -101,6 +105,10 @@ jobs:
       - name: Build and run the NSP and XCI scan test (synthetic, made-up keys)
         working-directory: menu
         run: make nspscantest
+
+      - name: Build and run the code generation test (synthetic)
+        working-directory: menu
+        run: make jittest
 
       - name: Build the other host tests
         working-directory: menu

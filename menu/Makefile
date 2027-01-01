@@ -17,7 +17,7 @@
 #   make clean
 
 # The PC programs and their tests build with the PC's compiler; only the console program needs devkitPro.
-HOST_GOALS := clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest compattest kindtest savetest nspscantest font stylecheck
+HOST_GOALS := clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest compattest kindtest savetest nspscantest jittest font stylecheck
 ifeq ($(strip $(DEVKITPRO)),)
 ifneq ($(filter-out $(HOST_GOALS),$(or $(MAKECMDGOALS),all)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
@@ -30,7 +30,7 @@ endif
 
 TARGET   := nx2-flow
 TITLE    := nx2-flow
-VERSION  := 0.9.3-beta.16
+VERSION  := 0.9.3-beta.17
 OUT      := out
 SOURCES  := app covers diagnostics images library nup transfer nup_health extract compat_extract main_switch gpu style sound parts usb_switch pc_switch media plugins standin banner ctr
 # The rules for a NUP file kept in parts are the game loader's own header: one place for both.
@@ -179,7 +179,7 @@ $(OUT)/zstd/%.o: $(ZSTD)/%.c
 HOSTCXX  ?= g++
 PYTHON   ?= python
 
-.PHONY: all clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest compattest font stylecheck kindtest savetest plugintest bannertest nspscantest
+.PHONY: all clean preview nettest partstest splittest nacptest namestest copytest diagtest healthtest lz4btest nuptoctest initest compattest font stylecheck kindtest savetest plugintest bannertest nspscantest jittest
 all: $(OUT)/$(TARGET).nro
 
 # The test of the table of contents is built with the address and undefined-behaviour sanitizers, as the C side of the loader
@@ -318,6 +318,13 @@ nspscantest: $(SCAN_ZSTD)
 	$(HOSTCC) -O2 -w -I$(PARTS) -I../loader/tests '-DNX2_BESIDE_ROOT="$(OUT)/preview/nsp_card/nx2-flow"' ../loader/tests/nsp_beside_test.c -o $(OUT)/preview/nsp_beside_test$(EXE)
 	$(OUT)/preview/nsp_scan_test$(EXE) $(OUT)/preview/nsp_card
 	$(OUT)/preview/nsp_beside_test$(EXE) $(OUT)/preview/nsp_card
+
+# The stand-in for the SDK's nn::jit (../loader/runtime/jit.c), with a made-up code generator. On an x86-64 PC.
+jittest:
+	mkdir -p $(OUT)/preview
+	$(HOSTCC) -O1 -w -fno-sanitize=all -shared -fPIC -nostdlib -fno-stack-protector -Wl,--hash-style=sysv -Wl,-init,start_plugin ../loader/tests/jit_plugin.c -o $(OUT)/preview/jit_plugin.so
+	$(HOSTCC) -O1 -g -Wall -pthread ../loader/tests/jit_test.c -o $(OUT)/preview/jit_test$(EXE)
+	$(OUT)/preview/jit_test$(EXE) $(OUT)/preview/jit_plugin.so
 
 # Host unit tests for ClassifyKind (a game's kind from its program id, not its first word).
 kindtest:
